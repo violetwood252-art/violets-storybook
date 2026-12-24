@@ -4,7 +4,7 @@ const root=path.resolve(__dirname,'..'),types={'.js':'text/javascript','.css':'t
 const server=http.createServer((req,res)=>{const pathname=new URL(req.url,'http://localhost').pathname;const file=path.join(root,pathname==='/'?'index.html':pathname);if(!file.startsWith(root)||!fs.existsSync(file)){res.writeHead(404);res.end();return}res.setHeader('Content-Type',types[path.extname(file)]||'application/octet-stream');fs.createReadStream(file).pipe(res)});
 const check=(name)=>console.log('PASS',name);
 const accessVerifier=fs.readFileSync(path.join(root,'access.js'),'utf8').match(/const VERIFIER='([0-9a-f]{64})'/)[1];
-async function rememberTestDevice(context){await context.addInitScript(value=>localStorage.setItem('violet-storybook-gate-v1',value),'unlocked:'+accessVerifier.slice(0,24))}
+async function rememberTestDevice(context){await context.addInitScript(value=>{if(window===window.top)localStorage.setItem('violet-storybook-gate-v1',value)},'unlocked:'+accessVerifier.slice(0,24))}
 
 (async()=>{
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/';
