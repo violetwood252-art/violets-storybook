@@ -439,7 +439,7 @@ function validateState(raw){
  return {...structuredClone(seed),...raw,settings:{...seed.settings,...(raw.settings||{})},player:{...seed.player,...(raw.player||{}),isPlaying:false},books:raw.books||[],stars:raw.stars||[],regexRules:raw.regexRules||[],themes:raw.themes?.length?raw.themes:structuredClone(seed.themes)};
 }
 async function exportFull(options={}){
- const packed=stateForStorage(),entries=[],manifest={format:'violets-storybook-full',version:1,createdAt:new Date().toISOString(),media:[],books:[]};
+ const original=localStorage.getItem(KEY),packed=stateForStorage(),entries=[],manifest={format:'violets-storybook-full',version:1,createdAt:new Date().toISOString(),media:[],books:[]};
  if(options.history===false)packed.stories=packed.stories.map(x=>({...x,history:[]}));
  entries.push(['state.json',JSON.stringify(packed)],['local.json',JSON.stringify(localExtras(options.drafts!==false))]);
  for(const t of packed.tracks||[]){if(t.kind!=='file')continue;const record=await getAudioRecord(t.id);if(!record?.blob){manifest.media.push({id:t.id,missing:true});continue}
@@ -449,7 +449,7 @@ async function exportFull(options={}){
    entries.push([path,new Blob(chunks,{type:'application/jsonl'})]);manifest.books.push({id:b.id,path,count:b.chapterCount});
  }
  entries.push(['manifest.json',JSON.stringify(manifest)]);
- const zip=await VioletZip.write(entries);return {zip,missing:manifest.media.filter(x=>x.missing).length};
+ const zip=await VioletZip.write(entries);if(localStorage.getItem(KEY)!==original)throw Error('备份期间收藏发生变化，请重试以获得一致备份。');return {zip,missing:manifest.media.filter(x=>x.missing).length};
 }
 function backupDialog(){
  const d=modal('fullBackup','完整 ZIP 备份',`<form><label class="vl-check"><input type="checkbox" name="history" checked> 包含历史版本</label><label class="vl-check"><input type="checkbox" name="drafts" checked> 包含未保存草稿</label><p class="muted">包含番外、藏书、摘星、封面、已保存音频、主题及美化互动。外部直链只保存链接。ZIP 上限 512 MB。</p><p role="status" id="vlBackupStatus"></p><div class="modal-actions"><button class="button primary">导出 ZIP</button></div></form>`);
@@ -485,24 +485,29 @@ function restoreDialog(){
  };
 }
 async function restoreArchive(a,mode,cats){
- const {raw,manifest,zip}=a,replace=mode==='replace',old=state,oldExtras=localExtras(),incoming=structuredClone(raw),stagedBooks=[],stagedAudio=[];
+ const {raw,manifest,zip}=a,replace=mode==='replace',old=state,oldExtras=localExtras(),initialMain=localStorage.getItem(KEY),incoming=structuredClone(raw),stagedBooks=[],stagedAudio=[];
  let extras=Object.create(null),newState;
  const ids=new Map(),audioIds=new Map();
  try{
    if(cats.books)for(const item of manifest.books){
-     if(!replace&&bookBy(item.id))continue;
-     const book=incoming.books.find(b=>b.id===item.id),newId=uid('book');ids.set(item.id,newId);book.id=newId;stagedBooks.push(newId);
+     const book=incoming.books.find(b=>b.id===item.id),originId=book.originId||item.id;
+     const existing=B().find(x=>x.id===item.id||(x.originId||x.id)===originId);
+     if(!replace&&existing){ids.set(item.id,existing.id);book.id=existing.id;continue}
+     // Preserve original logical IDs on a fresh device; stage collision replacements under new IDs.
+     const alreadyStored=bookBy(item.id)||await chapter(item.id,1);
+     const newId=alreadyStored?uid('book'):item.id;ids.set(item.id,newId);book.id=newId;book.originId=originId;stagedBooks.push(newId);
      const file=await zip.get(item.path);let count=0,batch=[];
      for await(const [,line] of lines(file)){if(!line.trim())continue;const row=JSON.parse(line);if(row.bookId!==item.id||row.number!==++count||!row.message||typeof row.message.mes!=='string'||typeof row.title!=='string'||!Array.isArray(row.before))throw Error('藏书章节数据损坏');
        row.bookId=newId;batch.push(row);if(batch.length>=48){await writeChapters(batch);batch=[]}}
      if(batch.length)await writeChapters(batch);if(count!==item.count)throw Error('藏书章节数不符');
    }
    if(cats.music)for(const m of manifest.media){
-     if(!replace&&old.tracks.some(t=>t.id===m.id))continue;
-     const t=incoming.tracks.find(t=>t.id===m.id);
-     if(m.missing){if(replace&&old.tracks.some(x=>x.id===m.id)){const id=uid('track');audioIds.set(m.id,id);t.id=id}t.audioStored=false;continue}
+     const t=incoming.tracks.find(t=>t.id===m.id),originId=t.originId||m.id;
+     const existing=old.tracks.find(x=>x.id===m.id||(x.originId||x.id)===originId);
+     if(!replace&&existing){audioIds.set(m.id,existing.id);t.id=existing.id;continue}
+     if(m.missing){if(await getAudioRecord(m.id)){const id=uid('track');audioIds.set(m.id,id);t.id=id}t.originId=originId;t.audioStored=false;continue}
      const blob=await zip.get(m.path);if(blob.size!==m.size)throw Error('音频大小校验失败');
-     const newId=uid('track');audioIds.set(m.id,newId);stagedAudio.push(newId);t.id=newId;
+     const newId=await getAudioRecord(m.id)?uid('track'):m.id;audioIds.set(m.id,newId);stagedAudio.push(newId);t.id=newId;t.originId=originId;
      await saveAudioRecord(newId,new File([blob],String(m.name||'audio'),{type:String(m.type||'application/octet-stream')}));t.audioStored=true;
    }
    if(cats.music&&!zip)for(const t of incoming.tracks)if(t.kind==='file')t.audioStored=!!(await getAudioRecord(t.id));
@@ -543,6 +548,7 @@ async function restoreArchive(a,mode,cats){
    }
    if(replace){const theme=newState.themes.find(t=>t.id===newState.activeThemeId);extras[ACTIVE_THEME_KEY]=JSON.stringify(theme)}
    const beforeMain=localStorage.getItem(KEY);
+   if(beforeMain!==initialMain||JSON.stringify(localExtras())!==JSON.stringify(oldExtras))throw Error('恢复期间收藏数据在其他页面发生变化；已取消恢复，请关闭其他页面后重试。');
    // Commit all synchronous storage writes in one task; roll back every changed slot if quota fails.
    try{
      if(replace&&zip)for(const k of Object.keys(oldExtras))if(!Object.hasOwn(extras,k))localStorage.removeItem(k);
@@ -559,6 +565,7 @@ async function restoreArchive(a,mode,cats){
  state=newState;cache.clear();chapterCache.clear();applyActiveTheme(getActiveTheme());await initializePersistentAudio();
 }
 async function storageDialog(){
+ const initialMain=localStorage.getItem(KEY),initialExtras=localExtras();
  const histories=state.stories.filter(s=>s.history?.length),draftKeys=Object.keys(localExtras()).filter(k=>k.startsWith(DRAFT));
  const historySize=histories.reduce((n,s)=>n+bytes(s.history),0),draftSize=draftKeys.reduce((n,k)=>n+bytes(localStorage.getItem(k)||''),0);
  const packed=stateForStorage(),used=new Set();
@@ -570,7 +577,7 @@ async function storageDialog(){
  let estimate='';try{const e=await navigator.storage.estimate();estimate='浏览器估计本站使用 '+human(e.usage||0)+'；实际空间释放量可能不同。'}catch{}
  const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="cache" ${(cache.size+chapterCache.size)?'':'disabled'}> 本次阅读临时缓存 · ${cache.size+chapterCache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><p class="muted">草稿与历史删除后不可恢复。不会清除正式正文、音频或藏书；容量是应用数据的逻辑大小。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
  const f=d.querySelector('form');f.onchange=()=>d.querySelector('#vlCleanEstimate').textContent='预计清理 '+human((f.elements.history.checked?historySize:0)+(f.elements.drafts.checked?draftSize:0)+(f.elements.covers.checked?orphanSize:0))+'（不含内存缓存）';
- f.onsubmit=e=>{e.preventDefault();if(![...f.querySelectorAll('input')].some(x=>x.checked))return toast('请选择要清理的项目');
+ f.onsubmit=e=>{e.preventDefault();if(localStorage.getItem(KEY)!==initialMain||JSON.stringify(localExtras())!==JSON.stringify(initialExtras)){d.close();toast('收藏数据已变化，请重新打开清理预览。');return}if(![...f.querySelectorAll('input')].some(x=>x.checked))return toast('请选择要清理的项目');
    if(!confirm('确认删除所选历史/草稿/缓存？正式收藏不会受影响。'))return;
    const oldStories=state.stories,oldAssets=state.coverAssets,oldDrafts=Object.fromEntries(draftKeys.map(k=>[k,localStorage.getItem(k)]));
    try{if(f.elements.history.checked)state.stories=state.stories.map(s=>({...s,history:[]}));

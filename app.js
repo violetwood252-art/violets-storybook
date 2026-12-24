@@ -509,6 +509,19 @@ function bodyHTML(st){
   if(!raw.trim())return '';
   const hasHtml=/<!--|<!doctype\s+html|<\s*\/?\s*[a-z][a-z0-9:-]*(?:\s+[^<>]*?)?\s*\/?\s*>/i.test(raw);
   if(!hasHtml)return renderMarkdown(raw);
+  // Markdown code examples containing HTML are literal, not live markup.
+  if(/[`~]/.test(raw)){
+    const fragments=[],prefix='VIOLETCODE'+Math.random().toString(36).slice(2)+'TOKEN';
+    const token=html=>{fragments.push(html);return prefix+(fragments.length-1)+'END'};
+    let masked=raw.replace(/^ {0,3}(`{3,}|~{3,})([\w+-]*)[ \t]*\n([\s\S]*?)^ {0,3}\1[ \t]*$/gm,(_,f,lang,code)=>'\n\n'+token('<pre><code'+(lang?' class="language-'+esc(lang)+'"':'')+'>'+esc(code.replace(/\n$/,''))+'</code></pre>')+'\n\n');
+    masked=masked.replace(/`([^`\n]+)`/g,(_,code)=>token('<code>'+esc(code)+'</code>'));
+    if(fragments.length){
+      let html=bodyHTML({body:masked});
+      html=html.replace(new RegExp('<p>('+prefix+'(\\d+)END)</p>','g'),(whole,mark,n)=>fragments[+n].startsWith('<pre>')?fragments[+n]:whole);
+      return html.replace(new RegExp(prefix+'(\\d+)END','g'),(_,n)=>fragments[+n]||'');
+    }
+  }
+
 
   // For prose containing inline HTML, tokenize tags before Markdown parsing so
   // a heading, bold span, or paragraph stays a single Markdown block.
