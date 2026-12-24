@@ -1,18 +1,8 @@
-const CACHE_NAME = 'violet-storybook-shell-v3';
-const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './assets/celestial-book-icon.jpg', './assets/Hurricane-Regular.ttf'];
-self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
-});
-self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)))).then(() => self.clients.claim()));
-});
-self.addEventListener('fetch', event => {
-  const request = event.request;
-  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
-  event.respondWith(caches.match(request).then(cached => cached || fetch(request).then(response => {
-    if (response.ok && (request.destination === 'script' || request.destination === 'style' || request.destination === 'image' || request.destination === 'font' || request.mode === 'navigate')) {
-      const copy = response.clone(); caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
-    }
-    return response;
-  }).catch(() => caches.match('./index.html'))));
+const CACHE_NAME='violet-storybook-shell-v4';
+const SHELL=['./','./index.html','./styles.css','./app.js','./library-upgrade.js','./library-upgrade.css','./book-worker.js','./backup-zip.js','./manifest.webmanifest','./celestial-book-icon.jpg','./Hurricane-Regular.ttf'];
+self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE_NAME).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
+self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('violet-storybook-shell-')&&k!==CACHE_NAME).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
+self.addEventListener('fetch',e=>{const r=e.request;if(r.method!=='GET'||new URL(r.url).origin!==self.location.origin)return;
+ if(r.mode==='navigate'){e.respondWith(fetch(r).catch(()=>caches.match('./index.html')));return}
+ if(SHELL.some(s=>new URL(s,self.registration.scope).href===r.url))e.respondWith(caches.open(CACHE_NAME).then(async c=>await c.match(r)||fetch(r)));
 });
