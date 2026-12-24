@@ -42,3 +42,31 @@
 @media(max-width:600px){.vl-book-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.vl-list{grid-template-columns:1fr}#vlReader .vl-reader-head,#vlReader .vl-reader-foot{padding-inline:12px}#vlBody.reader-body,.vl-curl-copy.reader-body{padding-inline:20px!important}#vlViewport.vl-paged #vlBody,.vl-curl-copy{column-width:calc(var(--vl-width) - 40px);column-gap:40px}}
 
 ::highlight(violet-excerpt){background:#f1dca2;color:#362d20}
+
+/* Storybook continuation and literary excerpts: scoped to the new components. */
+.vl-book-menu{display:grid;gap:10px}.vl-book-menu .pill{text-align:left;width:100%;padding:12px 14px}
+.vl-update-bookname{font-weight:600;margin:0 0 12px}
+.vl-update-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:12px 0;border-block:1px solid var(--line)}
+.vl-update-counts>div{display:grid;gap:5px;text-align:center}.vl-update-counts small{color:var(--muted)}.vl-update-counts strong{font-size:1.4em;font-variant-numeric:tabular-nums}
+.vl-update-warning{padding:10px 0;line-height:1.6;overflow-wrap:anywhere}
+.vl-star-toolbar{display:flex;flex-wrap:wrap;gap:10px}.vl-star-toolbar #starQuery{min-width:0;flex:1 1 240px;width:100%;max-width:440px;padding:9px 12px}.vl-star-toolbar #starSource{min-width:0;max-width:100%;padding:9px 10px}
+.vl-star-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));align-items:start;gap:18px;max-width:1000px}
+#starGrid .vl-star-card{min-width:0;display:flex;flex-direction:column;gap:11px;padding:clamp(16px,3vw,26px);border-radius:var(--radius,12px);color:var(--ink);background:var(--paper2,#fffdf8);overflow-wrap:anywhere}
+#starGrid .vl-star-source{font-size:.82em;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+#starGrid .vl-star-text{font-family:inherit;font-size:1em;font-weight:400;line-height:1.6!important;white-space:pre-wrap;overflow-wrap:anywhere;text-align:start;margin:0;padding:0;min-width:0}
+#starGrid .vl-star-collapsed{max-height:12.8em;overflow:hidden}
+#starGrid .vl-star-note{border-top:1px solid var(--line);padding-top:10px;color:var(--muted);font-style:italic;font-size:.92em;white-space:pre-wrap;line-height:1.6}
+#starGrid .vl-star-expand{align-self:flex-start;padding:0;border:0;background:transparent;color:var(--ink);text-decoration:underline;text-underline-offset:3px;font-size:.86em}
+#starGrid .vl-star-actions{display:flex;gap:10px;justify-content:flex-end;align-items:center;margin-top:2px}
+#starGrid .vl-star-action{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:5px 8px;background:transparent;border:0;border-radius:5px;font:inherit;font-size:.83em;color:var(--ink);cursor:pointer}
+#starGrid .vl-star-action:focus-visible{outline:2px solid currentColor;outline-offset:2px}#starGrid .vl-star-action:hover{background:var(--lavlight)}
+#starGrid .vl-star-more{position:relative}#starGrid .vl-star-more summary{list-style:none}#starGrid .vl-star-more summary::-webkit-details-marker{display:none}#starGrid .vl-star-delete{position:absolute;right:0;top:100%;z-index:2;white-space:nowrap;border:1px solid var(--line);background:var(--paper2);box-shadow:var(--shadow)}
+#starGrid .vl-star-bookmark .vl-star-text{font-weight:600}
+@media(max-width:600px){.vl-star-grid{grid-template-columns:1fr;gap:14px}.vl-star-toolbar #starQuery{max-width:none}.vl-star-toolbar #starSource{width:100%}}
+
+/* Opaque paper surface with lighting applied ON TOP of the solid theme-derived paper. */
+#vlViewport.vl-gesture-active{user-select:none;-webkit-user-select:none}
+#vlCurl .vl-curl-face{background:var(--vl-curl-paper,#fffdf8)}
+#vlCurl .vl-curl-fold{background-color:var(--vl-curl-paper,#fffdf8);background-image:linear-gradient(90deg,#0006 0%,#0002 18%,#fff3 42%,#fff6 56%,#0001 78%,#0005 100%);border:1px solid #0002;box-shadow:10px 0 25px #0005,-3px 0 8px #0003;isolation:isolate}
+#vlCurl[data-dir="-1"] .vl-curl-fold{background-image:linear-gradient(270deg,#0006 0%,#0002 18%,#fff3 42%,#fff6 56%,#0001 78%,#0005 100%);box-shadow:-10px 0 25px #0005,3px 0 8px #0003}
+#vlCurl .vl-curl-back{opacity:.045}
