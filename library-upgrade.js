@@ -9,6 +9,18 @@ const bytes=x=>new TextEncoder().encode(typeof x==='string'?x:JSON.stringify(x))
 const human=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(2)+' MB';
 const safeId=id=>typeof id==='string'&&/^[a-zA-Z0-9_.-]{1,150}$/.test(id)&&!['__proto__','constructor','prototype','.','..'].includes(id);
 const bookBy=id=>B().find(b=>b.id===id);
+const bookDataId=b=>b?.chapterStorageId||b?.id;
+const resolveBookData=id=>bookDataId(bookBy(id))||id;
+let publishingBookUpdate=false;
+const basePersist=persist;
+persist=function(msg){
+ if(!publishingBookUpdate){
+   try{const saved=JSON.parse(localStorage.getItem(KEY)||'{}'),current=new Map((saved.books||[]).map(b=>[b.id,b]));
+     if(B().some(b=>current.has(b.id)&&bookDataId(current.get(b.id))!==bookDataId(b))){toast('另一页面已更新藏书，请刷新后再保存。若有未保存文字，请先复制。');return false}
+   }catch{}
+ }
+ return basePersist(msg);
+};
 function bookDB(){
   if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{
     const req=indexedDB.open(DB,1);
@@ -29,11 +41,12 @@ async function writeChapters(rows){
 }
 const chapterCache=new Map();
 async function chapter(id,n){
-  const key=id+'#'+n;if(chapterCache.has(key)){const value=chapterCache.get(key);chapterCache.delete(key);chapterCache.set(key,value);return value}
+  id=resolveBookData(id);const key=id+'#'+n;if(chapterCache.has(key)){const value=chapterCache.get(key);chapterCache.delete(key);chapterCache.set(key,value);return value}
   const db=await bookDB(),row=await req(db.transaction('chapters').objectStore('chapters').get([id,n]));
   if(row){chapterCache.set(key,row);while(chapterCache.size>3)chapterCache.delete(chapterCache.keys().next().value)}return row;
 }
-async function toc(id){const db=await bookDB();return req(db.transaction('toc').objectStore('toc').index('bookId').getAll(id))}
+async function toc(id){const db=await bookDB();return req(db.transaction('toc').objectStore('toc').index('bookId').getAll(resolveBookData(id)))}
+async function physicalRows(id,first,last){const db=await bookDB();return req(db.transaction('chapters').objectStore('chapters').getAll(IDBKeyRange.bound([id,first],[id,last])))}
 async function eraseBook(id){
   const db=await bookDB(),tx=db.transaction(['chapters','toc'],'readwrite'),end=done(tx);
   for(const name of ['chapters','toc'])tx.objectStore(name).delete(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
@@ -99,7 +112,7 @@ function modal(id,title,markup){
   document.body.append(d);d.querySelector('.modal-head button').onclick=()=>d.close();d.addEventListener('close',()=>{d.remove()},{once:true});d.showModal();return d;
 }
 function msgError(error){console.error(error);toast(error?.message||'操作失败，未修改原有收藏。')}
-async function importBook(file,opts,progress){
+async function stageBook(file,opts,progress){
   if(!/\.jsonl$/i.test(file.name)||file.size>MAX_IMPORT||!file.size)throw Error('请选择 256 MB 以内的 SillyTavern JSONL 文件。');
   const id=uid('book'),stats={cleaned:0,unclosed:0};let before=[],rows=[],n=0,words=0,seen=0,header={},lastName='';
   try{
@@ -118,9 +131,90 @@ async function importBook(file,opts,progress){
     if(!n)throw Error('没有找到 Char 回复，未创建空藏书。');
     if(rows.length)await writeChapters(rows);
     const book={id,title:opts.title||file.name.replace(/\.jsonl$/i,''),summary:'',seriesId:'',characterIds:[],characterName:header.name||lastName,tags:[],cover:'',coverUrl:'',themeId:'',chapterCount:n,words,thinking:opts.thinking,showUser:opts.showUser,tail:before,createdAt:Date.now(),updatedAt:Date.now(),position:{chapter:1,page:0,ratio:0},mode:'curl'};
-    const previous=B();state.books=[book,...previous];if(!persist(null)){state.books=previous;throw Error('收藏元数据保存失败，已保留原收藏。')}
-    await askForPersistentStorage();toast('已导入 '+n+' 章'+(stats.unclosed?'；'+stats.unclosed+' 个未闭合思考标签已保留':'')+'。');return book;
+    return {book,stats};
   }catch(err){await eraseBook(id).catch(console.warn);throw err}
+}
+async function importBook(file,opts,progress){
+ const {book,stats}=await stageBook(file,opts,progress),previous=B();
+ state.books=[book,...previous];
+ if(!persist(null)){state.books=previous;await eraseBook(book.id).catch(console.warn);throw Error('收藏元数据保存失败，已保留原收藏。')}
+ await askForPersistentStorage();toast('已导入 '+book.chapterCount+' 章'+(stats.unclosed?'；'+stats.unclosed+' 个未闭合思考标签已保留':'')+'。');return book;
+}
+// Compare full saved message data, not chapter names or filenames. Object key order is irrelevant.
+function stableMessage(value){
+ if(Array.isArray(value))return '['+value.map(stableMessage).join(',')+']';
+ if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+stableMessage(value[k])).join(',')+'}';
+ return JSON.stringify(value);
+}
+function sameMessages(a,b){return stableMessage(a)===stableMessage(b)}
+// Compact, conservative checks for chapters that moved to a different ordinal.
+// Only unique identities count; repeated boilerplate must not trigger false alarms.
+function rowIdentities(row){
+ const m=row.message,value=String(m.name||'')+'\u0000'+String(m.mes||'');let h1=2166136261,h2=5381;
+ for(let i=0;i<value.length;i++){const c=value.charCodeAt(i);h1=Math.imul(h1^c,16777619);h2=Math.imul(h2,33)^c}
+ const keys=['text:'+value.length+':'+(h1>>>0)+':'+(h2>>>0)];if(m.send_date)keys.push('date:'+m.name+':'+m.send_date);return keys;
+}
+function indexIdentity(index,row){for(const key of rowIdentities(row))index.set(key,index.has(key)?0:row.number)}
+
+async function compareBookUpdate(old,next,progress){
+ if(next.chapterCount<old.chapterCount)throw Error('新文件只有 '+next.chapterCount+' 章，比当前 '+old.chapterCount+' 章短。为保护已有章节，已停止更新。');
+ const oldId=bookDataId(old),newId=next.id,diff={added:next.chapterCount-old.chapterCount,changed:0,matched:0,anchored:0,examples:[],tailChanged:false},oldIdentities=new Map(),newIdentities=new Map();
+ for(let first=1;first<=old.chapterCount;first+=48){
+   const last=Math.min(old.chapterCount,first+47),a=await physicalRows(oldId,first,last),b=await physicalRows(newId,first,last),updates=[];
+   if(a.length!==last-first+1||b.length!==a.length)throw Error('章节记录缺失，已停止更新。');
+   for(let i=0;i<a.length;i++){
+     const before=a[i],after=b[i];if(before.number!==after.number||before.number!==first+i)throw Error('章节序号异常，已停止更新。');
+     indexIdentity(oldIdentities,before);indexIdentity(newIdentities,after);
+     const equivalent=sameMessages([before.message,before.before],[after.message,after.before]);
+     if(equivalent)diff.matched++;
+     else{diff.changed++;if(diff.examples.length<8)diff.examples.push(before.number)}
+     if(before.message.send_date&&before.message.send_date===after.message.send_date&&before.message.name===after.message.name)diff.anchored++;
+     // Preserve a manual chapter title; ordinary derived titles may follow an edited response.
+     const custom=before.title!==titleOf(readingText(before.message,old.thinking),before.number);
+     if((equivalent||custom)&&after.title!==before.title){after.title=before.title;updates.push(after)}
+   }
+   if(updates.length)await writeChapters(updates);progress?.(last);
+ }
+ for(let first=old.chapterCount+1;first<=next.chapterCount;first+=48)for(const row of await physicalRows(newId,first,Math.min(next.chapterCount,first+47)))indexIdentity(newIdentities,row);
+ if(diff.changed&&[...oldIdentities].some(([key,n])=>n>0&&newIdentities.get(key)>0&&newIdentities.get(key)!==n))throw Error('检测到已有章节顺序发生移动。为避免书签和摘星错位，请另行导入为新藏书。');
+ // A previous trailing user/system message can become the first new chapter's preceding context.
+ if(diff.added){const row=(await physicalRows(newId,old.chapterCount+1,old.chapterCount+1))[0];diff.tailChanged=!sameMessages(old.tail||[],(row?.before||[]).slice(0,(old.tail||[]).length))}
+ else diff.tailChanged=!sameMessages(old.tail||[],next.tail||[]);
+ if(diff.changed&&diff.matched===0&&diff.anchored===0)throw Error('无法确认这是同一段聊天（没有相同章节或发送时间）。请核对文件，或另行导入为新藏书。');
+ return diff;
+}
+function updateBookDialog(b){
+ if(importBusy||backupBusy)return;let staged=null,diff=null,busy=false,initialMain=null;
+ const d=modal('bookUpdate','更新藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><form><label>最新聊天文件<input type="file" accept=".jsonl,application/jsonl,text/plain" name="file" required></label><p class="muted">沿用这本藏书的思考清理及阅读设置。先检查章节，确认后才更新；封面、关联、阅读进度和摘星保留。</p><div id="vlUpdatePreview" hidden></div><p role="status" id="vlUpdateStatus" class="muted"></p><div class="modal-actions"><button class="button primary" type="submit">检查更新</button></div></form>`);
+ const f=d.querySelector('form'),file=f.elements.file,btn=f.querySelector('button[type=submit]'),status=d.querySelector('#vlUpdateStatus'),preview=d.querySelector('#vlUpdatePreview'),close=d.querySelector('.modal-head button');
+ const cleanup=async()=>{const id=staged?.id;staged=null;if(id)await eraseBook(id).catch(console.warn)};
+ d.addEventListener('close',()=>{void cleanup()},{once:true});
+ const lock=e=>{if(busy)e.preventDefault()};d.addEventListener('cancel',lock);
+ f.onsubmit=async e=>{
+   e.preventDefault();if(busy||importBusy||backupBusy)return;
+   busy=true;importBusy=true;btn.disabled=true;close.disabled=true;
+   try{
+     if(!staged){
+       initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount)throw Error('当前藏书在其他页面已更新，请刷新后再试。');status.textContent='正在整理新聊天…';
+       const result=await stageBook(file.files[0],{title:b.title,thinking:b.thinking,showUser:b.showUser},n=>status.textContent='已整理 '+n+' 章…');staged=result.book;
+       diff=await compareBookUpdate(b,staged,n=>status.textContent='已核对原有 '+n+' 章…');
+       if(!diff.added&&!diff.changed&&!diff.tailChanged){await cleanup();status.textContent='内容完全相同，无需更新。';return}
+       preview.innerHTML=`<div class="vl-update-counts"><div><small>原有章节</small><strong>${b.chapterCount}</strong></div><div><small>新增章节</small><strong>+${diff.added}</strong></div><div><small>更新后</small><strong>${staged.chapterCount}</strong></div></div>`+
+         (diff.changed||diff.tailChanged?`<p class="vl-update-warning">发现 ${diff.changed} 个已有章节内容变化${diff.examples.length?'（第 '+diff.examples.join('、')+' 章'+(diff.changed>diff.examples.length?' 等':'')+'）':''}${diff.tailChanged?'，末尾聊天内容也有变化':''}。确认后对应内容会更新；已摘录的文字仍保留，但原文如果变动，可能只能返回对应章节。</p><label class="vl-check"><input type="checkbox" name="acceptChanges" required> 已核对文件，确认接受已有内容的变化</label>`: '<p class="muted">已有章节一致，仅追加新内容。</p>');
+       preview.hidden=false;file.disabled=true;btn.textContent='确认更新';status.textContent='检查完成，尚未修改原藏书。';return;
+     }
+     if(localStorage.getItem(KEY)!==initialMain||bookBy(b.id)!==b)throw Error('检查期间收藏发生变化，请关闭此窗口后重新检查。');
+     const previous=B(),retired=state.retiredBookData,oldPhysical=bookDataId(b);
+     const replacement={...b,chapterStorageId:staged.id,chapterCount:staged.chapterCount,words:staged.words,tail:staged.tail,updatedAt:Date.now()};
+     state.books=previous.map(book=>book.id===b.id?replacement:book);
+     state.retiredBookData=[...(Array.isArray(retired)?retired:[]),{id:oldPhysical,bookId:b.id,count:b.chapterCount}];
+     let saved=false;publishingBookUpdate=true;try{saved=persist(null)}finally{publishingBookUpdate=false}
+     if(!saved){state.books=previous;if(retired===undefined)delete state.retiredBookData;else state.retiredBookData=retired;throw Error('藏书更新保存失败，原藏书未修改。')}
+     // Publish finished data via one metadata write. Old physical records are retained until explicit safe cleanup.
+     staged=null;cache.clear();chapterCache.clear();d.close();go('books');toast('藏书已更新：新增 '+diff.added+' 章'+(diff.changed?'，更新 '+diff.changed+' 章':'')+'。');
+   }catch(error){await cleanup();diff=null;preview.hidden=true;preview.replaceChildren();file.disabled=false;btn.textContent='检查更新';status.textContent=error.message;toast(error.message)}
+   finally{busy=false;importBusy=false;btn.disabled=false;close.disabled=false}
+ };
 }
 function importDialog(){
   if(importBusy)return;
@@ -142,6 +236,9 @@ function renderBooks(){
   const area=$('#pageContent');area.innerHTML=headerSection('长篇藏书','', '<button class="button primary" data-vl="import">＋ 导入 JSONL</button>')+`<div class="toolbar"><input id="bookQuery" placeholder="搜索书名、角色、标签"><select id="bookSeriesFilter" class="select"><option value="">全部系列</option>${state.series.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select><button class="pill" data-vl="layout">${state.settings.bookLayout==='list'?'切换封面':'切换列表'}</button></div><div id="bookGrid"></div>`;
   $('#bookQuery').oninput=bookCards;$('#bookSeriesFilter').onchange=bookCards;bookCards();
 }
+function bookMenu(b){
+ const d=modal('bookMenu','管理藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><div class="vl-book-menu"><button class="pill" data-vl="update-book" data-id="${esc(b.id)}">更新藏书</button><button class="pill" data-vl="edit-book" data-id="${esc(b.id)}">整理藏书</button><button class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button></div>`);return d;
+}
 function manageBook(b){
  const d=modal('bookManage','整理藏书',`<form><label>书名<input name="title" required maxlength="160" value="${esc(b.title)}"></label><label>简介<textarea name="summary" rows="3">${esc(b.summary||'')}</textarea></label><label>系列<select name="seriesId"><option value="">未分类</option>${state.series.map(s=>`<option value="${esc(s.id)}" ${b.seriesId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><label>关联角色<select name="characters" multiple size="4">${state.characters.map(c=>`<option value="${esc(c.id)}" ${(b.characterIds||[]).includes(c.id)?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>标签<input name="tags" value="${esc((b.tags||[]).join('，'))}"></label><label>阅读主题<select name="themeId"><option value="">继承全局</option>${state.themes.map(t=>`<option value="${esc(t.id)}" ${b.themeId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><label>配乐歌单<select name="playlistId"><option value="">保持当前音乐</option>${state.playlists.map(p=>`<option value="${esc(p.id)}" ${b.playlistId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><div class="modal-actions"><button type="button" class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button><button class="button primary" type="submit">保存</button></div></form>`);
  const f=d.querySelector('form');ensureStoryCoverFields(f);fillReusableCovers(f,b.id);
@@ -156,7 +253,7 @@ function manageBook(b){
 async function deleteBook(b){
   if(!confirm('删除「'+b.title+'」及其章节？摘录内容仍保留，请先备份。'))return;
   const old=B();state.books=old.filter(x=>x.id!==b.id);if(!persist(null)){state.books=old;return}
-  await eraseBook(b.id).catch(msgError);$('#bookManage')?.close();render();toast('藏书已删除');
+  await eraseBook(bookDataId(b)).catch(msgError);$('#bookManage')?.close();$('#bookMenu')?.close();render();toast('藏书已删除');
 }
 function workerCall(payload,timeout=650){
   return new Promise((resolve,reject)=>{
@@ -202,13 +299,13 @@ function bookUI(){
   const el=document.createElement('section');el.id='vlReader';
   el.innerHTML=`<header class="vl-reader-head"><span id="vlBookTitle"></span><button class="pill" data-vl="tools" aria-label="阅读工具">☰</button></header><div id="vlViewport"><article id="vlBody" class="reader-body story-body"></article><div id="vlCurl" hidden></div></div><footer class="vl-reader-foot"><span id="vlProgress"></span><span id="vlPercent"></span></footer><div id="vlTools" hidden><div class="vl-toolrow"><button data-vl="close-reader">返回</button><button data-vl="toc">目录</button><button data-vl="prev-ch">上一章</button><button data-vl="next-ch">下一章</button><button data-vl="prefs">排版</button><button data-vl="star">摘星</button><button data-vl="more">更多</button></div><input id="vlJump" type="range" min="0" max="0" value="0" aria-label="本章阅读进度"></div>`;
   dialog.append(el);const vp=el.querySelector('#vlViewport');
-  vp.addEventListener('pointerdown',pointerDown);vp.addEventListener('pointermove',pointerMove);vp.addEventListener('pointerup',pointerUp);vp.addEventListener('pointercancel',cancelCurl);
+  vp.addEventListener('pointerdown',pointerDown);vp.addEventListener('pointermove',pointerMove);vp.addEventListener('pointerup',pointerUp);vp.addEventListener('pointercancel',cancelGesture);vp.addEventListener('lostpointercapture',e=>{if(pointer?.id===e.pointerId)cancelGesture()});
   vp.addEventListener('click',e=>{
     if(!session||session.turning||session.suppressClick)return;
-    if(e.target.closest('a,button,input,select,textarea,summary,iframe,video,audio')||getSelection()?.toString())return;
+    if(interactiveReaderTarget(e.target)||getSelection()?.toString())return;
     const r=vp.getBoundingClientRect(),ratio=(e.clientX-r.left)/r.width;
-    if(session.mode!=='scroll'&&ratio<.25)turn(-1);
-    else if(session.mode!=='scroll'&&ratio>.75)turn(1);
+    if(session.mode!=='scroll'&&ratio<.34)turn(-1);
+    else if(session.mode!=='scroll'&&ratio>.66)turn(1);
     else $('#vlTools').hidden=!$('#vlTools').hidden;
   });
   vp.addEventListener('scroll',()=>{if(session?.mode==='scroll'&&!session.loading){session.page=0;updateProgress();schedulePosition()}},{passive:true});
@@ -328,6 +425,11 @@ function moreBook(){
 // No live iframe is copied into the temporary turn surface.
 let drag=null;
 function canTurn(dir){const s=session;return s&&!s.loading&&!s.turning&&s.mode!=='scroll'&&((dir>0?s.page<s.pages-1:s.page>0))}
+function opaquePageColor(vp){
+ const canvas=document.createElement('canvas');canvas.width=canvas.height=1;const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)return '#fffdf8';
+ ctx.fillStyle='#fffdf8';ctx.fillRect(0,0,1,1);const parents=[];for(let el=vp;el;el=el.parentElement)parents.unshift(el);
+ for(const el of parents){ctx.fillStyle=getComputedStyle(el).backgroundColor;ctx.fillRect(0,0,1,1)}const [r,g,b]=ctx.getImageData(0,0,1,1).data;return 'rgb('+r+', '+g+', '+b+')';
+}
 function startCurl(dir){
  const s=session,vp=$('#vlViewport'),body=$('#vlBody'),overlay=$('#vlCurl');if(!canTurn(dir))return false;
  s.turning=true;const old=s.page,w=vp.clientWidth,h=vp.clientHeight;
@@ -337,7 +439,7 @@ function startCurl(dir){
  const face=document.createElement('div');face.className='vl-curl-face';face.append(clone);
  const fold=document.createElement('div');fold.className='vl-curl-fold';
  const back=document.createElement('div');back.className='vl-curl-back';const backClone=clone.cloneNode(true);backClone.style.transform='translateX('+(-old*w)+'px)';back.append(backClone);fold.append(back);
- overlay.replaceChildren(face,fold);overlay.hidden=false;overlay.dataset.dir=String(dir);
+ overlay.style.setProperty('--vl-curl-paper',opaquePageColor(vp));overlay.replaceChildren(face,fold);overlay.hidden=false;overlay.dataset.dir=String(dir);
  drag={dir,old,target:old+dir,w,h,progress:0,face,fold,overlay};showPage(old+dir);overlay.style.left=vp.scrollLeft+'px';overlay.style.right='auto';overlay.style.width=w+'px';drawCurl(0);return true;
 }
 function drawCurl(p){
@@ -361,26 +463,32 @@ function turn(dir){
  showPage(s.page+dir);schedulePosition();
 }
 let pointer=null;
+function interactiveReaderTarget(target){return target.closest?.('a,button,input,select,textarea,label,summary,iframe,video,audio,[contenteditable=true],[role=button]')}
 function pointerDown(e){
- if(!session||session.loading||session.turning||session.mode==='scroll'||e.target.closest('a,button,input,select,textarea,summary,iframe,video,audio')||getSelection()?.toString())return;
- const vp=$('#vlViewport'),r=vp.getBoundingClientRect(),x=e.clientX-r.left;
- // Start only near an edge so long-press selection remains native.
- if(x>r.width*.22&&x<r.width*.78)return;
- pointer={id:e.pointerId,x:e.clientX,y:e.clientY,dir:x<r.width*.22?-1:1}; 
+ if(!session||session.loading||session.turning||session.mode==='scroll'||!e.isPrimary||e.button!==0||interactiveReaderTarget(e.target)||getSelection()?.toString())return;
+ pointer={id:e.pointerId,x:e.clientX,y:e.clientY,start:performance.now(),dir:0,moved:false,type:e.pointerType};
 }
 function pointerMove(e){
  if(!pointer||pointer.id!==e.pointerId||!session)return;
- const dx=(pointer.x-e.clientX)*pointer.dir,dy=Math.abs(e.clientY-pointer.y);
- if(!pointer.moved&&dx>12&&dx>dy){pointer.moved=true;try{$('#vlViewport').setPointerCapture(e.pointerId)}catch{}if(session.mode==='curl')startCurl(pointer.dir)}
- if(pointer.moved){e.preventDefault();if(drag)drawCurl(dx/Math.max(1,drag.w*.75))}
+ const p=pointer,dx=e.clientX-p.x,dy=e.clientY-p.y,absX=Math.abs(dx);
+ if(!p.moved){
+   // Horizontal intent from anywhere. A long press or vertical movement belongs to native selection/scroll.
+   if(getSelection()?.toString()||p.type!=='mouse'&&performance.now()-p.start>380||Math.abs(dy)>14&&Math.abs(dy)>absX){pointer=null;return}
+   if(absX<12||absX<Math.abs(dy)*1.25)return;
+   p.dir=dx<0?1:-1;p.moved=true;const vp=$('#vlViewport');vp.classList.add('vl-gesture-active');
+   try{vp.setPointerCapture(e.pointerId)}catch{}if(session.mode==='curl')startCurl(p.dir);
+ }
+ if(p.moved){if(e.cancelable)e.preventDefault();if(drag)drawCurl((p.x-e.clientX)*p.dir/Math.max(110,drag.w*.55))}
 }
 function pointerUp(e){
  if(!pointer||pointer.id!==e.pointerId)return;
- const p=pointer;pointer=null;if(!p.moved)return;
+ const p=pointer;pointer=null;$('#vlViewport').classList.remove('vl-gesture-active');if(!p.moved)return;
  if(session){session.suppressClick=true;setTimeout(()=>{if(session)session.suppressClick=false},250)}
- const dx=(p.x-e.clientX)*p.dir;
- if(drag)endCurl(dx>drag.w*.18);else if(dx>40)turn(p.dir);
+ const dx=(p.x-e.clientX)*p.dir,w=$('#vlViewport').clientWidth,elapsed=Math.max(1,performance.now()-p.start);
+ const threshold=Math.min(85,Math.max(40,w*.095)),commit=dx>=threshold||dx>=26&&dx/elapsed>.42;
+ if(drag)endCurl(commit);else if(commit)turn(p.dir);
 }
+function cancelGesture(){pointer=null;$('#vlViewport')?.classList.remove('vl-gesture-active');cancelCurl()}
 function locateExcerpt(root,quote,book=false){
  if(!root||!quote)return;
  const nodes=[],walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node,all='';
@@ -404,12 +512,29 @@ function addStar(kind,id,n,text){
 }
 let selectedText='';
 document.addEventListener('selectionchange',()=>{const sel=getSelection();if(sel?.toString().trim()&&(sel.anchorNode?.parentElement?.closest('#vlBody,#readerBody')))selectedText=sel.toString()});
+const expandedStars=new Set();
+let starQuery='',starSource='';
+function starSourceKey(x){return x.kind+':'+x.sourceId}
+function starTitle(x){return (x.kind==='book'?bookBy(x.sourceId)?.title:state.stories.find(st=>st.id===x.sourceId)?.title)||x.title||'已删除的来源'}
 function renderStars(){
- $('#pageContent').innerHTML=headerSection('摘星集','收藏故事里想留住的片段。')+'<div class="toolbar"><input id="starQuery" placeholder="搜索摘录、书名、批注"></div><div id="starGrid" class="module-grid"></div>';
- const paint=()=>{const q=$('#starQuery').value.toLowerCase();$('#starGrid').innerHTML=S().filter(x=>(x.text+' '+x.note+' '+x.title).toLowerCase().includes(q)).map(x=>`<article class="panel"><blockquote>${esc(x.text)}</blockquote><p>${esc(x.note||'')}</p><small>${esc(x.title||'已删除的来源')}${x.chapter?' · 第 '+x.chapter+' 章':''}</small><div class="toolbar"><button class="pill" data-vl="star-open" data-id="${esc(x.id)}">返回原文</button><button class="pill" data-vl="star-edit" data-id="${esc(x.id)}">批注</button><button class="pill" data-vl="star-delete" data-id="${esc(x.id)}">删除</button></div></article>`).join('')||'<div class="empty">还没有摘录</div>'};$('#starQuery').oninput=paint;paint();
+ const sources=new Map(S().map(x=>[starSourceKey(x),starTitle(x)]));if(!sources.has(starSource))starSource='';
+ $('#pageContent').innerHTML=headerSection('摘星集','收藏故事里想留住的片段。')+`<div class="toolbar vl-star-toolbar"><input type="search" id="starQuery" placeholder="搜索摘录、书名、批注" aria-label="搜索摘星"><select id="starSource" aria-label="按作品筛选"><option value="">全部作品</option>${[...sources].map(([id,title])=>`<option value="${esc(id)}">${esc(title)}</option>`).join('')}</select></div><div id="starGrid" class="vl-star-grid"></div>`;
+ const query=$('#starQuery'),source=$('#starSource'),grid=$('#starGrid');query.value=starQuery;source.value=starSource;
+ const paint=()=>{
+   const q=query.value.trim().toLowerCase();starQuery=query.value;starSource=source.value;
+   const shown=S().filter(x=>(!starSource||starSourceKey(x)===starSource)&&[x.text,x.note,starTitle(x)].join(' ').toLowerCase().includes(q));
+   grid.innerHTML=shown.map(x=>{
+     const text=String(x.text||''),bookmark=x.type==='bookmark',long=!bookmark&&(text.length>420||text.split('\n').length>8),expanded=expandedStars.has(x.id);
+     const label=(bookmark?'《':'摘自《')+starTitle(x)+'》'+(x.chapter?' · 第 '+x.chapter+' 章':'');
+     return `<article class="panel vl-star-card${bookmark?' vl-star-bookmark':''}" data-star-id="${esc(x.id)}"><div class="vl-star-source">${esc(label)}</div><div class="vl-star-text${long&&!expanded?' vl-star-collapsed':''}">${esc(text)}</div>${long?`<button class="vl-star-expand" type="button" data-star-expand="${esc(x.id)}" aria-expanded="${expanded}">${expanded?'收起':'展开全文'}</button>`:''}${x.note?.trim()?`<div class="vl-star-note">${esc(x.note)}</div>`:''}<div class="vl-star-actions"><button type="button" class="vl-star-action" data-vl="star-open" data-id="${esc(x.id)}" title="返回原文" aria-label="返回原文">↗ 原文</button><button type="button" class="vl-star-action" data-vl="star-edit" data-id="${esc(x.id)}" title="编辑批注" aria-label="编辑批注">✎ 批注</button><details class="vl-star-more"><summary class="vl-star-action" aria-label="更多操作" title="更多操作">···</summary><button type="button" class="vl-star-action vl-star-delete" data-vl="star-delete" data-id="${esc(x.id)}">删除</button></details></div></article>`;
+   }).join('')||'<div class="empty">'+(S().length?'没有符合条件的摘录':'还没有摘录')+'</div>';
+ };
+ query.oninput=paint;source.onchange=paint;
+ grid.onclick=e=>{const btn=e.target.closest('[data-star-expand]');if(!btn)return;const id=btn.dataset.starExpand,expanded=expandedStars.has(id);if(expanded)expandedStars.delete(id);else expandedStars.add(id);btn.setAttribute('aria-expanded',String(!expanded));btn.textContent=expanded?'展开全文':'收起';btn.closest('.vl-star-card').querySelector('.vl-star-text').classList.toggle('vl-star-collapsed',expanded)};
+ paint();
 }
 function closeSession(){
- if(!session)return;savePosition();session.observer?.disconnect();job++;cache.clear();chapterCache.clear();cancelCurl();session=null;closeBookTheme();dialog.classList.remove('vl-book-open');if($('#vlReader')){$('#vlReader').hidden=true;$('#vlBody').replaceChildren()}selectedText='';if(currentPage==='books')render();
+ if(!session)return;savePosition();session.observer?.disconnect();job++;cache.clear();chapterCache.clear();cancelGesture();session=null;closeBookTheme();dialog.classList.remove('vl-book-open');if($('#vlReader')){$('#vlReader').hidden=true;$('#vlBody').replaceChildren()}selectedText='';if(currentPage==='books')render();
 }
 dialog.addEventListener('close',closeSession);
 window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(session&&!session.loading&&!session.turning)layoutReader(session.ratio)},120)});
@@ -424,6 +549,7 @@ function localExtras(includeDrafts=true){
 }
 function validateState(raw){
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.hasOwn(raw,'__proto__')||!Array.isArray(raw.stories)||!Array.isArray(raw.series))throw Error('备份缺少有效番外/系列数据');
+ delete raw.retiredBookData;for(const b of Array.isArray(raw.books)?raw.books:[])if(b&&typeof b==='object')delete b.chapterStorageId;
  const arrays={stories:'title',series:'name',characters:'name',tracks:'title',playlists:'name',themes:'name',regexRules:'name',books:'title',stars:'text'};
  for(const [key,field] of Object.entries(arrays)){
    if(raw[key]===undefined)continue;if(!Array.isArray(raw[key]))throw Error('无效 '+key+' 数据');
@@ -440,12 +566,13 @@ function validateState(raw){
 }
 async function exportFull(options={}){
  const original=localStorage.getItem(KEY),packed=stateForStorage(),entries=[],manifest={format:'violets-storybook-full',version:1,createdAt:new Date().toISOString(),media:[],books:[]};
+ delete packed.retiredBookData;packed.books=(packed.books||[]).map(({chapterStorageId,...b})=>b);
  if(options.history===false)packed.stories=packed.stories.map(x=>({...x,history:[]}));
  entries.push(['state.json',JSON.stringify(packed)],['local.json',JSON.stringify(localExtras(options.drafts!==false))]);
  for(const t of packed.tracks||[]){if(t.kind!=='file')continue;const record=await getAudioRecord(t.id);if(!record?.blob){manifest.media.push({id:t.id,missing:true});continue}
    const path='audio/'+t.id+'.bin';manifest.media.push({id:t.id,path,name:record.name,type:record.type,size:record.blob.size});entries.push([path,record.blob])}
  for(const b of packed.books||[]){
-   const path='books/'+b.id+'.jsonl',chunks=[];for(let i=1;i<=b.chapterCount;i++){const row=await chapter(b.id,i);if(!row)throw Error('藏书章节缺失：'+b.title+' 第 '+i+' 章，未生成不完整备份');chunks.push(JSON.stringify(row)+'\n')}
+   const path='books/'+b.id+'.jsonl',chunks=[];for(let i=1;i<=b.chapterCount;i++){const row=await chapter(b.id,i);if(!row)throw Error('藏书章节缺失：'+b.title+' 第 '+i+' 章，未生成不完整备份');chunks.push(JSON.stringify({...row,bookId:b.id})+'\n')}
    entries.push([path,new Blob(chunks,{type:'application/jsonl'})]);manifest.books.push({id:b.id,path,count:b.chapterCount});
  }
  entries.push(['manifest.json',JSON.stringify(manifest)]);
@@ -528,7 +655,7 @@ async function restoreArchive(a,mode,cats){
      if(cats.books){newState.characters=mergeUnique(newState.characters||old.characters,incoming.characters||[]);newState.series=mergeUnique(newState.series||old.series,incoming.series||[])}
      if(cats.settings)newState.settings={...old.settings,...incoming.settings};
    }
-   newState.coverAssets=coverAssets;
+   newState.coverAssets=coverAssets;if(replace&&Array.isArray(old.retiredBookData))newState.retiredBookData=old.retiredBookData;
    if(!newState.themes.some(x=>x.id===newState.activeThemeId)){newState.activeThemeId=newState.themes.find(x=>x.active)?.id||newState.themes[0].id}
    if(replace)newState.themes=newState.themes.map(x=>({...x,active:x.id===newState.activeThemeId}));
    // Original extras are retained for merge. Full restore removes only known slots after staging.
@@ -566,6 +693,7 @@ async function restoreArchive(a,mode,cats){
 }
 async function storageDialog(){
  const initialMain=localStorage.getItem(KEY),initialExtras=localExtras();
+ const activeData=new Set(B().map(bookDataId)),retiredData=(Array.isArray(state.retiredBookData)?state.retiredBookData:[]).filter(x=>safeId(x?.id)&&!activeData.has(x.id));
  const histories=state.stories.filter(s=>s.history?.length),draftKeys=Object.keys(localExtras()).filter(k=>k.startsWith(DRAFT));
  const historySize=histories.reduce((n,s)=>n+bytes(s.history),0),draftSize=draftKeys.reduce((n,k)=>n+bytes(localStorage.getItem(k)||''),0);
  const packed=stateForStorage(),used=new Set();
@@ -575,16 +703,18 @@ async function storageDialog(){
  const orphans=Object.keys(coverAssets||{}).filter(k=>!used.has(k));
  const orphanSize=orphans.reduce((sum,id)=>sum+bytes(coverAssets[id]),0);
  let estimate='';try{const e=await navigator.storage.estimate();estimate='浏览器估计本站使用 '+human(e.usage||0)+'；实际空间释放量可能不同。'}catch{}
- const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="cache" ${(cache.size+chapterCache.size)?'':'disabled'}> 本次阅读临时缓存 · ${cache.size+chapterCache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><p class="muted">草稿与历史删除后不可恢复。不会清除正式正文、音频或藏书；容量是应用数据的逻辑大小。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
- const f=d.querySelector('form');f.onchange=()=>d.querySelector('#vlCleanEstimate').textContent='预计清理 '+human((f.elements.history.checked?historySize:0)+(f.elements.drafts.checked?draftSize:0)+(f.elements.covers.checked?orphanSize:0))+'（不含内存缓存）';
- f.onsubmit=e=>{e.preventDefault();if(localStorage.getItem(KEY)!==initialMain||JSON.stringify(localExtras())!==JSON.stringify(initialExtras)){d.close();toast('收藏数据已变化，请重新打开清理预览。');return}if(![...f.querySelectorAll('input')].some(x=>x.checked))return toast('请选择要清理的项目');
-   if(!confirm('确认删除所选历史/草稿/缓存？正式收藏不会受影响。'))return;
+ const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="cache" ${(cache.size+chapterCache.size)?'':'disabled'}> 本次阅读临时缓存 · ${cache.size+chapterCache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><label><input type="checkbox" name="retiredBooks" ${retiredData.length?'':'disabled'}> 藏书续更后的旧章节数据 · ${retiredData.reduce((n,x)=>n+(x.count||0),0)} 章</label><p class="muted">清理旧章节前请关闭其他收藏馆标签页。草稿与历史删除后不可恢复，不会清除在用藏书或正式收藏。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
+ const f=d.querySelector('form');f.onchange=()=>d.querySelector('#vlCleanEstimate').textContent='预计清理 '+human((f.elements.history.checked?historySize:0)+(f.elements.drafts.checked?draftSize:0)+(f.elements.covers.checked?orphanSize:0))+'（不含内存缓存及旧章节数据）';
+ f.onsubmit=async e=>{e.preventDefault();if(localStorage.getItem(KEY)!==initialMain||JSON.stringify(localExtras())!==JSON.stringify(initialExtras)){d.close();toast('收藏数据已变化，请重新打开清理预览。');return}if(![...f.querySelectorAll('input')].some(x=>x.checked))return toast('请选择要清理的项目');
+   if(!confirm('确认删除所选历史、草稿或缓存等数据？清理旧藏书章节前请关闭其他收藏馆标签页，正式收藏不会受影响。'))return;
    const oldStories=state.stories,oldAssets=state.coverAssets,oldDrafts=Object.fromEntries(draftKeys.map(k=>[k,localStorage.getItem(k)]));
    try{if(f.elements.history.checked)state.stories=state.stories.map(s=>({...s,history:[]}));
      if(f.elements.covers.checked){state.coverAssets={...(state.coverAssets||{})};for(const k of orphans)delete state.coverAssets[k]}
      if(f.elements.drafts.checked)draftKeys.forEach(k=>localStorage.removeItem(k));
      if(!persist(null))throw Error('无法保存清理结果');
-     if(f.elements.cache.checked){cache.clear();chapterCache.clear()}d.close();render();toast('已清理选择的数据');void storageDialog();
+     if(f.elements.cache.checked){cache.clear();chapterCache.clear()}
+     if(f.elements.retiredBooks.checked){const btn=f.querySelector('button[type=submit],button');btn.disabled=true;d.querySelector('.modal-head button').disabled=true;const removed=new Set();for(const entry of retiredData){if(B().some(b=>bookDataId(b)===entry.id))continue;try{await eraseBook(entry.id);removed.add(entry.id)}catch(err){console.warn(err)}}state.retiredBookData=(state.retiredBookData||[]).filter(x=>!removed.has(x.id));persist(null);}
+     d.close();render();toast('已清理选择的数据');void storageDialog();
    }catch(err){state.stories=oldStories;state.coverAssets=oldAssets;for(const [k,v] of Object.entries(oldDrafts))if(v!==null)localStorage.setItem(k,v);msgError(err)}
  };
 }
@@ -616,7 +746,9 @@ document.addEventListener('click',e=>{
  if(k==='import')importDialog();
  else if(k==='layout'){state.settings.bookLayout=state.settings.bookLayout==='list'?'cover':'list';persist(null);render()}
  else if(k==='read'&&b)void openBook(b);
- else if(k==='manage'&&b)manageBook(b);
+ else if(k==='manage'&&b)bookMenu(b);
+  else if(k==='edit-book'&&b){$('#bookMenu')?.close();manageBook(b)}
+  else if(k==='update-book'&&b){$('#bookMenu')?.close();updateBookDialog(b)}
  else if(k==='delete-book'&&b)void deleteBook(b);
  else if(k==='tools')$('#vlTools').hidden=!$('#vlTools').hidden;
  else if(k==='close-reader')dialog.close();
