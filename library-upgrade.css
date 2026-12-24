@@ -40,3 +40,5 @@
 .vl-dir-row span,.vl-dir-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
 .vl-dir-row small{color:var(--muted)}.vl-dir-row.current{background:var(--lavlight);color:var(--ink)}
 @media(max-width:600px){.vl-book-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.vl-list{grid-template-columns:1fr}#vlReader .vl-reader-head,#vlReader .vl-reader-foot{padding-inline:12px}#vlBody.reader-body,.vl-curl-copy.reader-body{padding-inline:20px!important}#vlViewport.vl-paged #vlBody,.vl-curl-copy{column-width:calc(var(--vl-width) - 40px);column-gap:40px}}
+
+::highlight(violet-excerpt){background:#f1dca2;color:#362d20}

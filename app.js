@@ -1808,18 +1808,26 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
     finally{input.value=''}
   }
   function openRegexPreview1105(customRules){
-    if(!(state.stories||[]).length){toast('请先收藏一篇番外');return}
+    if(!(state.stories||[]).length&&!(state.books||[]).length){toast('请先收藏一篇番外或藏书');return}
     const st=state.stories.find(s=>s.id===state.activeStoryId)||state.stories[0];
     const dlg=showDialog1105('violetRegexPreviewDialog',`
-      <h3>正则美化预览</h3><label>预览番外<select id="violetPreviewStory">${state.stories.map(s=>`<option value="${esc(s.id)}" ${s.id===st.id?'selected':''}>${esc(s.title)}</option>`).join('')}</select></label>
+      <h3>正则美化预览</h3><label>预览对象<select id="violetPreviewStory">${state.stories.map(s=>`<option value="${esc(s.id)}" ${s.id===st?.id?'selected':''}>${esc(s.title)}</option>`).join('')}${(state.books||[]).map(b=>`<option value="${esc(b.id)}">藏书 · ${esc(b.title)}（第 1 章）</option>`).join('')}</select></label>
       <p id="violetPreviewCount" class="muted"></p>
       <div class="violet-preview-area reader-body" id="violetRegexPreviewBody"></div>
       <p class="muted">仅在预览窗口展示，不修改原稿；交互预览不写入本地记录。大型模板可跨行匹配原始番外；交互在隔离窗口内预览，不写入本地记录，也不会连接 AI。</p>
       <div class="violet-extra-actions"><button type="button" data-violet-cancel>关闭</button></div>`);
     const select=dlg.querySelector('#violetPreviewStory'),body=dlg.querySelector('#violetRegexPreviewBody');
     const doPreview=()=>{
-      const story=state.stories.find(s=>s.id===select.value);if(!story)return;
+      const story=state.stories.find(s=>s.id===select.value);
       const rules=customRules||ensureRules1105();
+      if(!story){
+        const key=select.value;body.textContent='正在预览藏书…';
+        if(window.violetBookPreview)window.violetBookPreview(key,rules).then(result=>{
+          if(!dlg.open||select.value!==key)return;body.innerHTML=result.html;replaceRichMarkers1105(body,result.widgets,true);
+          dlg.querySelector('#violetPreviewCount').textContent='藏书第 1 章 · 预览不写入互动记录'+(result.failed?' · 部分规则未完成':'');
+        }).catch(error=>{if(dlg.open&&select.value===key)body.textContent=error.message});
+        return;
+      }
       const rich=extractRichReplacements1105(story,rules);
       body.innerHTML=bodyHTML({...story,body:rich.source});
       replaceRichMarkers1105(body,rich.widgets,true);

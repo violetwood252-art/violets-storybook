@@ -167,17 +167,17 @@ function workerCall(payload,timeout=650){
     worker.onerror=()=>finish(reject,Error('美化处理失败'));worker.postMessage(payload);
   });
 }
-function bookRules(book){return (state.regexRules||[]).filter(r=>r.enabled!==false&&!r.promptOnly&&(r.scope==='global'||r.scope==='all-books'||r.scope==='books'&&(r.storyIds||[]).includes(book.id)))}
+function bookRules(book,rules=state.regexRules||[]){return rules.filter(r=>r.enabled!==false&&!r.promptOnly&&(r.scope==='global'||r.scope==='all-books'||r.scope==='books'&&(r.storyIds||[]).includes(book.id)))}
 const cache=new Map();
-async function prepared(book,row,version,showUser){
-  const ruleList=bookRules(book),key=JSON.stringify([book.id,row.number,version,showUser,book.thinking,ruleList]);
+async function prepared(book,row,version,showUser,rules){
+  const ruleList=bookRules(book,rules),key=JSON.stringify([book.id,row.number,version,showUser,book.thinking,ruleList]);
   if(cache.has(key)){const value=cache.get(key);cache.delete(key);cache.set(key,value);return value}
   const msg={...row.message,mes:version>=0&&row.message.swipes?.[version]!==undefined?row.message.swipes[version]:row.message.mes};
   const messages=[...(showUser?row.before.filter(m=>!m.is_system):[]),msg];
-  let html='',widgets=[],failed=false;
+  let html='',widgets=[],failed=false;const deadline=performance.now()+3500;
   for(let i=0;i<messages.length;i++){
     const m=messages[i];let source=readingText(m,book.thinking),result={source,widgets:[]};
-    if(ruleList.length&&source.length<=3000000)try{result=await workerCall({type:'rich',source,rules:ruleList,key:book.id+'--ch-'+row.number+'--m-'+i});if(result.errors?.length)failed=true}catch{failed=true}
+    if(ruleList.some(r=>window.violetBookRendering.isRich(r))&&source.length<=3000000&&performance.now()<deadline)try{result=await workerCall({type:'rich',source,rules:ruleList,key:book.id+'--ch-'+row.number+'--m-'+i});if(result.errors?.length)failed=true}catch{failed=true}
     // Unique markers across U and Char messages.
     const prefix=widgets.length;
     const replacements=new Map(result.widgets.map((w,j)=>[w.marker,'VIOLETRICHWIDGET'+(prefix+j)+'END']));
@@ -185,6 +185,7 @@ async function prepared(book,row,version,showUser){
     widgets.push(...result.widgets.map(w=>({...w,marker:replacements.get(w.marker)})));
     const root=document.createElement('div');root.innerHTML=bodyHTML({body:result.source});
     for(const rule of ruleList.filter(r=>!window.violetBookRendering.isRich(r))){
+      if(performance.now()>=deadline){failed=true;break}
       const nodes=[],walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;
       while((node=walker.nextNode()))if(node.nodeValue?.trim()&&!node.parentElement?.closest('script,style,pre,code,textarea,svg,math,noscript,a,[data-violet-regex-skip]'))nodes.push(node);
       try{const res=await workerCall({type:'text',nodes:nodes.map(n=>n.nodeValue),rules:[rule]});
@@ -195,6 +196,7 @@ async function prepared(book,row,version,showUser){
   }
   const value={html,widgets,failed};cache.set(key,value);while(cache.size>3)cache.delete(cache.keys().next().value);return value;
 }
+window.violetBookPreview=async (id,rules)=>{const book=bookBy(id),row=book&&await chapter(id,1);if(!row)throw Error('藏书章节缺失');return prepared(book,row,-1,book.showUser,rules)};
 function bookUI(){
   if($('#vlReader'))return $('#vlReader');
   const el=document.createElement('section');el.id='vlReader';
@@ -218,7 +220,7 @@ function applyBookTheme(b){
  const css=(active?.css||getActiveTheme()?.css||'');if(css){const style=document.createElement('style');style.id='vlBookTheme';style.textContent=css.replace(/#readerBody\b/g,'#vlBody');document.head.append(style)}
 }
 function closeBookTheme(){document.getElementById('vlBookTheme')?.remove()}
-async function openBook(b,n=b.position?.chapter||1){
+async function openBook(b,n=b.position?.chapter||1,location=null){
  if(!b)return;
  const el=bookUI();if(session)savePosition();
  closeBookTheme();applyBookTheme(b);
@@ -231,7 +233,8 @@ async function openBook(b,n=b.position?.chapter||1){
    state.player.playlistId=b.playlistId;const tracks=activePlayerTrackList();
    if(state.settings.autoPlay&&tracks.length)void playTrack(tracks[0].id);
  }
- await loadChapter(n,n===b.position?.chapter?b.position?.ratio||0:0);
+ await loadChapter(n,location?.ratio??(n===b.position?.chapter?b.position?.ratio||0:0));
+ if(location?.text&&session?.book.id===b.id)locateExcerpt($('#vlBody'),location.text,true);
 }
 function getMode(s){return s.book.mode||'curl'}
 function layoutReader(ratio=0){
@@ -295,7 +298,7 @@ function openDir(){
  }
  function setRows(list,locate=false){shown=desc?[...list].reverse():list;d.querySelector('#dirCount').textContent='共 '+shown.length+' 章';space.style.height=shown.length*rowH+'px';win.scrollTop=locate?Math.max(0,shown.findIndex(r=>r.number===s.number)*rowH-rowH):0;paint()}
  win.onscroll=paint;win.onclick=e=>{const b=e.target.closest('[data-number]');if(b){d.close();$('#vlTools').hidden=true;void loadChapter(+b.dataset.number)}};
- d.querySelector('#dirSort').onclick=()=>{desc=!desc;void search()};
+ d.querySelector('#dirSort').onclick=()=>{desc=!desc;d.querySelector('#dirSort').textContent=desc?'正序':'倒序';void search()};
  async function search(){
   const token=++seq,q=query.value.trim().toLowerCase();if(!q){setRows(all,true);return}
   if(/^\d+$/.test(q)){setRows(all.filter(x=>x.number===+q));return}
@@ -314,7 +317,8 @@ function prefs(){
  const f=d.querySelector('form');f.elements.mode.value=b.mode||'curl';f.onsubmit=e=>{e.preventDefault();const old=structuredClone(b);Object.assign(b,{mode:f.elements.mode.value,fontSize:+f.elements.font.value,lineHeight:+f.elements.line.value,showUser:f.elements.showUser.checked,themeId:f.elements.themeId.value});if(!persist(null)){Object.assign(b,old);return}d.close();closeBookTheme();applyBookTheme(b);void loadChapter(s.number,s.ratio,s.version)};
 }
 function moreBook(){
- const s=session;if(!s)return;const d=modal('bookMore','本章',`<div class="toolbar"><button class="pill" id="vlRename">修改章名</button><button class="pill" id="vlRaw">查看正文源码</button><button class="pill" id="vlSource">关闭美化阅读</button></div>${s.row?.message.swipes?.length>1?`<label>查看其他回复版本<select id="vlSwipe"><option value="-1">原选中回复</option>${s.row.message.swipes.map((x,i)=>`<option value="${i}">版本 ${i+1}</option>`).join('')}</select></label>`:''}`);
+ const s=session;if(!s||s.loading||!s.row)return;const d=modal('bookMore','本章',`<div class="toolbar"><button class="pill" id="vlBookmark">保存书签</button><button class="pill" id="vlRename">修改章名</button><button class="pill" id="vlRaw">查看正文源码</button><button class="pill" id="vlSource">关闭美化阅读</button></div>${s.row?.message.swipes?.length>1?`<label>查看其他回复版本<select id="vlSwipe"><option value="-1">原选中回复</option>${s.row.message.swipes.map((x,i)=>`<option value="${i}">版本 ${i+1}</option>`).join('')}</select></label>`:''}`);
+ d.querySelector('#vlBookmark').onclick=()=>{addBookmark();d.close()};
  d.querySelector('#vlRename').onclick=async()=>{const t=prompt('章节标题',s.row.title);if(!t?.trim())return;const old=s.row.title;s.row.title=t.trim().slice(0,120);try{await writeChapters([s.row]);d.close();await loadChapter(s.number,s.ratio,s.version)}catch(err){s.row.title=old;msgError(err)}};
  d.querySelector('#vlRaw').onclick=()=>{modal('bookSource','章节源码','<pre class="source-box">'+esc(s.row.message.mes)+'</pre>')};
  d.querySelector('#vlSource').onclick=()=>{d.close();$('#vlBody').innerHTML=bodyHTML({body:readingText(s.row.message,s.book.thinking)});layoutReader(s.ratio)};
@@ -337,10 +341,11 @@ function startCurl(dir){
  drag={dir,old,target:old+dir,w,h,progress:0,face,fold,overlay};showPage(old+dir);overlay.style.left=vp.scrollLeft+'px';overlay.style.right='auto';overlay.style.width=w+'px';drawCurl(0);return true;
 }
 function drawCurl(p){
- if(!drag)return;const d=drag;d.progress=Math.min(1,Math.max(0,p));const x=d.dir>0?100*(1-d.progress):100*d.progress;
- const skew=Math.sin(Math.PI*d.progress)*12;
- d.face.style.clipPath=d.dir>0?`polygon(0 0,${Math.min(100,x+skew)}% 0,${Math.max(0,x-skew)}% 100%,0 100%)`:`polygon(${Math.max(0,x-skew)}% 0,100% 0,100% 100%,${Math.min(100,x+skew)}% 100%)`;
- d.fold.style.left=x+'%';d.fold.style.width=Math.sin(Math.PI*d.progress)*Math.min(d.w*.42,180)+'px';d.fold.style.transform=`translateX(-50%) rotate(${d.dir*skew}deg)`;d.fold.style.opacity=d.progress===0||d.progress===1?'0':'1';
+ if(!drag)return;const d=drag;d.progress=Math.min(1,Math.max(0,p));const p0=d.progress,top=100*(1-Math.max(0,(p0-.22)/.78)),bottom=100*(1-Math.min(1,p0/.82));
+ const x=d.dir>0?(top+bottom)/2:100-(top+bottom)/2;
+ const angle=Math.atan((top-bottom)*d.w/(100*d.h))*180/Math.PI;
+ d.face.style.clipPath=d.dir>0?`polygon(0 0,${top}% 0,${bottom}% 100%,0 100%)`:`polygon(${100-top}% 0,100% 0,100% 100%,${100-bottom}% 100%)`;
+ d.fold.style.left=x+'%';d.fold.style.width=Math.sin(Math.PI*p0)*Math.min(d.w*.42,180)+'px';d.fold.style.transform=`translateX(-50%) rotate(${d.dir*angle}deg)`;d.fold.style.opacity=d.progress===0||d.progress===1?'0':'1';
 }
 function endCurl(commit){
  if(!drag)return;const d=drag,start=d.progress,target=commit?1:0,t0=performance.now(),duration=matchMedia('(prefers-reduced-motion: reduce)').matches?1:220;
@@ -376,10 +381,26 @@ function pointerUp(e){
  const dx=(p.x-e.clientX)*p.dir;
  if(drag)endCurl(dx>drag.w*.18);else if(dx>40)turn(p.dir);
 }
+function locateExcerpt(root,quote,book=false){
+ if(!root||!quote)return;
+ const nodes=[],walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node,all='';
+ while((node=walker.nextNode())){if(node.parentElement?.closest('script,style'))continue;nodes.push({node,start:all.length});all+=node.nodeValue}
+ const needle=String(quote).trim(),start=all.indexOf(needle);if(start<0){toast('摘录原文已修改，已返回对应故事或章节。');return}
+ const a=nodes.findLast(x=>x.start<=start),z=nodes.findLast(x=>x.start<=start+needle.length-1);if(!a||!z)return;
+ const range=document.createRange();range.setStart(a.node,start-a.start);range.setEnd(z.node,start+needle.length-z.start);
+ const rect=range.getBoundingClientRect();
+ if(book&&session){const vp=$('#vlViewport'),vr=vp.getBoundingClientRect();if(session.mode==='scroll')vp.scrollTop+=rect.top-vr.top-20;else showPage(Math.floor((rect.left-vr.left+vp.scrollLeft)/Math.max(1,vp.clientWidth)));schedulePosition()}
+ else a.node.parentElement?.scrollIntoView({block:'center'});
+ if(window.CSS?.highlights&&typeof Highlight==='function'){CSS.highlights.set('violet-excerpt',new Highlight(range));setTimeout(()=>CSS.highlights.delete('violet-excerpt'),3200)}
+}
+function addBookmark(){
+ const s=session;if(!s||s.loading)return;const item={id:uid('star'),kind:'book',type:'bookmark',sourceId:s.book.id,chapter:s.number,ratio:s.ratio,text:'书签 · '+s.row.title,note:'',title:s.book.title,createdAt:Date.now()},old=S();
+ state.stars=[item,...old];if(!persist(null)){state.stars=old;return}toast('已将书签收入摘星集');
+}
 function addStar(kind,id,n,text){
  if(!text?.trim())return toast('请先长按选择要收藏的文字');
  const d=modal('starAdd','收藏到摘星集',`<blockquote>${esc(text.slice(0,12000))}</blockquote><form><label>批注（可选）<textarea name="note" rows="3"></textarea></label><div class="modal-actions"><button class="button primary">摘星</button></div></form>`);
- d.querySelector('form').onsubmit=e=>{e.preventDefault();const item={id:uid('star'),kind,sourceId:id,chapter:n||0,text:text.slice(0,12000),note:e.currentTarget.elements.note.value,createdAt:Date.now(),title:kind==='book'?bookBy(id)?.title:state.stories.find(x=>x.id===id)?.title};const old=S();state.stars=[item,...old];if(!persist(null)){state.stars=old;return}d.close();toast('已收藏这颗星星')};
+ d.querySelector('form').onsubmit=e=>{e.preventDefault();const item={id:uid('star'),kind,sourceId:id,chapter:n||0,ratio:kind==='book'?session?.ratio||0:0,text:text.slice(0,12000),note:e.currentTarget.elements.note.value,createdAt:Date.now(),title:kind==='book'?bookBy(id)?.title:state.stories.find(x=>x.id===id)?.title};const old=S();state.stars=[item,...old];if(!persist(null)){state.stars=old;return}d.close();toast('已收藏这颗星星')};
 }
 let selectedText='';
 document.addEventListener('selectionchange',()=>{const sel=getSelection();if(sel?.toString().trim()&&(sel.anchorNode?.parentElement?.closest('#vlBody,#readerBody')))selectedText=sel.toString()});
@@ -598,7 +619,7 @@ document.addEventListener('click',e=>{
  else if(k==='prefs')prefs();
  else if(k==='more')moreBook();
  else if(k==='star'&&s)addStar('book',s.book.id,s.number,getSelection()?.toString()||selectedText);
- else if(k==='star-open'&&star){if(star.kind==='book'){const src=bookBy(star.sourceId);if(src)void openBook(src,star.chapter);else toast('原藏书已删除，摘录仍保留。')}else{const src=state.stories.find(x=>x.id===star.sourceId);if(src)openReader(src);else toast('原番外已删除，摘录仍保留。')}}
+ else if(k==='star-open'&&star){if(star.kind==='book'){const src=bookBy(star.sourceId);if(src)void openBook(src,star.chapter,{ratio:star.ratio||0,text:star.type==='bookmark'?'':star.text});else toast('原藏书已删除，摘录仍保留。')}else{const src=state.stories.find(x=>x.id===star.sourceId);if(src){openReader(src);locateExcerpt($('#readerBody'),star.text)}else toast('原番外已删除，摘录仍保留。')}}
  else if(k==='star-edit'&&star){const text=prompt('批注',star.note||'');if(text!==null){const old=star.note;star.note=text;if(!persist(null))star.note=old;render()}}
  else if(k==='star-delete'&&star&&confirm('删除这条摘录？不会删除原文。')){const old=S();state.stars=old.filter(x=>x.id!==id);if(!persist(null))state.stars=old;render()}
  else if(k==='backup')backupDialog();else if(k==='restore')restoreDialog();else if(k==='storage')void storageDialog();
