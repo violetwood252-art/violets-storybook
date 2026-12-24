@@ -27,16 +27,16 @@ self.onmessage=e=>{
       for(const r of rules.filter(rich)){
         if(output.length>3000000||widgets.length>=25)break;
         try{
-          const re=regex(r),parts=[];let i=0,m;
-          while(widgets.length<25&&(m=re.exec(output))){
+          const re=regex(r),parts=[],pending=[];let i=0,m;
+          while(widgets.length+pending.length<25&&(m=re.exec(output))){
             if(!m[0]){re.lastIndex=Math.max(re.lastIndex+1,m.index+1);continue}
-            const marker='VIOLETRICHWIDGET'+widgets.length+'END';
+            const marker='VIOLETRICHWIDGET'+(widgets.length+pending.length)+'END';
             const html=replacement(r.replaceString,m);
             if(html.length>500000)throw Error('美化替换过长');
             parts.push(output.slice(i,m.index),'\n\n'+marker+'\n\n');i=m.index+m[0].length;
-            widgets.push({marker,key:[key,r.id,widgets.length].map(x=>String(x).replace(/[^a-zA-Z0-9_-]/g,'_')).join('__'),ruleName:r.name,html});
+            pending.push({marker,key:[key,r.id,widgets.length+pending.length].map(x=>String(x).replace(/[^a-zA-Z0-9_-]/g,'_')).join('__'),ruleName:r.name,html});
           }
-          parts.push(output.slice(i));output=parts.join('');
+          parts.push(output.slice(i));output=parts.join('');widgets.push(...pending);
         }catch(err){errors.push(r.name)}
       }
       self.postMessage({source:output,widgets,errors});

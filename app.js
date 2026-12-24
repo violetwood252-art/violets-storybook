@@ -279,6 +279,7 @@ function ensureModalProtectionStyles(){
 function releaseModalProtection(dlg){
   if(!dlg)return;
   ['display','visibility','opacity','pointer-events','isolation'].forEach(prop=>dlg.style.removeProperty(prop));
+  if(dlg.classList.contains('vl-book-open'))dlg.querySelectorAll(':scope > .reader-toolbar,:scope > #readerBody,:scope > .reader-footer').forEach(el=>el.style.removeProperty('display'));
   const properties=['display','position','z-index','pointer-events','visibility','opacity','overflow','transform','clip','clip-path','min-width','min-height','flex-shrink','cursor','touch-action'];
   dlg.querySelectorAll('.modal-head,.modal-actions,form,.modal-head button.icon-btn,form[method="dialog"] button[value="cancel"],.modal-actions button[value="cancel"],#closeReader,#readerDone,#closeSource,button[data-close-dialog],button[data-dialog-close]').forEach(el=>properties.forEach(prop=>el.style.removeProperty(prop)));
 }
@@ -290,6 +291,12 @@ function protectOpenModalControls(dialog){
     /* Critical: remove any stale inline display that would keep a closed dialog visible. */
     setImportant(dlg,'display','block');
     [['pointer-events','auto'],['visibility','visible'],['opacity','1'],['isolation','isolate']].forEach(([prop,value])=>setImportant(dlg,prop,value));
+    // The long-book reader reuses the dialog/player but owns its own controls.
+    // Never force the old番外 toolbar above the new reader.
+    if(dlg.classList.contains('vl-book-open')){
+      dlg.querySelectorAll(':scope > .modal-head,:scope > .reader-toolbar,:scope > #readerBody,:scope > .reader-footer').forEach(el=>setImportant(el,'display','none'));
+      return;
+    }
     const head=dlg.querySelector('.modal-head');
     if(head){[['display','flex'],['position','relative'],['z-index','2147483000'],['pointer-events','auto'],['visibility','visible'],['opacity','1'],['overflow','visible']].forEach(([prop,value])=>setImportant(head,prop,value));}
     const form=dlg.querySelector('form');

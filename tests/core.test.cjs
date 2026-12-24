@@ -20,7 +20,7 @@ function ok(name){console.log('PASS',name);cases++}
  assert.equal(stripThinking('a<thinking>secret<THINK>nested</THINK></thinking>b'),'ab');
  assert.equal(stripThinking('a<thinking>未闭合正文'),'a<thinking>未闭合正文');
  assert.equal(stripThinking('```html\n<think>文字</think>\n```\n正文'),'```html\n<think>文字</think>\n```\n正文');ok('thinking 嵌套、未闭合和围栏保护');
- const m=cleanMessage({name:'Char',mes:'旧',swipes:['旧','<thinking>secret</thinking>当前'],swipe_id:1,extra:{reasoning:'隐含'}},'remove',{cleaned:0,unclosed:0});assert.equal(m.mes,'当前');assert.equal(m.swipes[1],'当前');assert(!m.extra);ok('当前 swipe 与 thinking 瘦身');
+ const m=cleanMessage({name:'Char',mes:'旧',swipes:['旧','<thinking>secret</thinking>当前'],swipe_id:1,extra:{reasoning:'隐含'}},'remove',{cleaned:0,unclosed:0});assert.equal(m.mes,'当前');assert.equal(m.swipes[1],'当前');assert(!m.extra.reasoning);ok('当前 swipe 与 thinking 瘦身');
  const hidden=cleanMessage({mes:'<think>隐藏</think>正文',extra:{reasoning:'保留'}},'hide',{});assert.equal(readingText(hidden,'hide'),'正文');assert.equal(hidden.extra.reasoning,'保留');ok('仅隐藏思考、保留独立字段');
  let rows=[JSON.stringify({user_name:'U',character_name:'C',chat_metadata:{}})];for(let i=1;i<=5000;i++){rows.push(JSON.stringify({name:'U',is_user:true,mes:'U '+i}),JSON.stringify({name:'C',is_user:false,mes:'### 第 '+i+' 章\n<thinking>删除</thinking>故事 '+i}))}
  const t0=performance.now();const book=await importBook(new File([rows.join('\n')],'long.jsonl'),{title:'5000章',thinking:'remove',showUser:false});

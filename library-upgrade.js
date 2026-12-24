@@ -25,13 +25,20 @@ async function writeChapters(rows){
   const db=await bookDB(),tx=db.transaction(['chapters','toc'],'readwrite'),end=done(tx),c=tx.objectStore('chapters'),t=tx.objectStore('toc');
   for(const row of rows){c.put(row);t.put({bookId:row.bookId,number:row.number,title:row.title,words:row.words,date:row.date,excerpt:row.excerpt})}
   await end;
+  for(const row of rows)chapterCache.delete(row.bookId+'#'+row.number);
 }
-async function chapter(id,n){const db=await bookDB();return req(db.transaction('chapters').objectStore('chapters').get([id,n]))}
+const chapterCache=new Map();
+async function chapter(id,n){
+  const key=id+'#'+n;if(chapterCache.has(key)){const value=chapterCache.get(key);chapterCache.delete(key);chapterCache.set(key,value);return value}
+  const db=await bookDB(),row=await req(db.transaction('chapters').objectStore('chapters').get([id,n]));
+  if(row){chapterCache.set(key,row);while(chapterCache.size>3)chapterCache.delete(chapterCache.keys().next().value)}return row;
+}
 async function toc(id){const db=await bookDB();return req(db.transaction('toc').objectStore('toc').index('bookId').getAll(id))}
 async function eraseBook(id){
   const db=await bookDB(),tx=db.transaction(['chapters','toc'],'readwrite'),end=done(tx);
   for(const name of ['chapters','toc'])tx.objectStore(name).delete(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
   await end;
+  for(const k of chapterCache.keys())if(k.startsWith(id+'#'))chapterCache.delete(k);
 }
 async function* lines(file){
   const reader=file.stream().pipeThrough(new TextDecoderStream()).getReader();
@@ -66,7 +73,14 @@ function cleanMessage(m,mode,stats){
   if(Array.isArray(m.swipes))obj.swipes=m.swipes.map(String);
   if(Number.isInteger(m.swipe_id))obj.swipe_id=m.swipe_id;
   // Preserve only meaningful chat fields; separate reasoning fields are intentionally omitted in remove mode.
-  if(mode!=='remove'){if(m.extra&&typeof m.extra==='object')obj.extra=m.extra;if(Array.isArray(m.swipe_info))obj.swipe_info=m.swipe_info;if(typeof m.reasoning==='string')obj.reasoning=m.reasoning;if(typeof m.thinking==='string')obj.thinking=m.thinking}
+  function cleanExtra(value){
+    if(Array.isArray(value))return value.map(cleanExtra);
+    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>!/^reasoning(?:_|$)|^thinking(?:_|$)|^thoughts?$/i.test(key)).map(([key,v])=>[key,cleanExtra(v)]));
+    return value;
+  }
+  if(m.extra&&typeof m.extra==='object')obj.extra=mode==='remove'?cleanExtra(m.extra):m.extra;
+  if(Array.isArray(m.swipe_info))obj.swipe_info=mode==='remove'?cleanExtra(m.swipe_info):m.swipe_info;
+  if(mode!=='remove'){if(typeof m.reasoning==='string')obj.reasoning=m.reasoning;if(typeof m.thinking==='string')obj.thinking=m.thinking}
   if(obj.swipes?.[obj.swipe_id]!==undefined)obj.mes=obj.swipes[obj.swipe_id];
   if(mode==='remove'){obj.mes=stripThinking(obj.mes,stats);if(obj.swipes)obj.swipes=obj.swipes.map(v=>stripThinking(v,stats))}
   return obj;
@@ -201,7 +215,7 @@ function bookUI(){
 }
 function applyBookTheme(b){
  const active=state.themes.find(t=>t.id===b.themeId)||state.themes.find(t=>t.id===state.series.find(s=>s.id===b.seriesId)?.themeId);
- if(active){const style=document.createElement('style');style.id='vlBookTheme';style.textContent=active.css;document.head.append(style)}
+ const css=(active?.css||getActiveTheme()?.css||'');if(css){const style=document.createElement('style');style.id='vlBookTheme';style.textContent=css.replace(/#readerBody\b/g,'#vlBody');document.head.append(style)}
 }
 function closeBookTheme(){document.getElementById('vlBookTheme')?.remove()}
 async function openBook(b,n=b.position?.chapter||1){
@@ -247,7 +261,7 @@ function updateProgress(){
 }
 let posTimer,resizeTimer;
 function savePosition(){
- clearTimeout(posTimer);if(!session||session.loading||!session.number)return;const s=session;
+ clearTimeout(posTimer);if(!session||session.loading||session.turning||!session.number)return;const s=session;
  s.book.position={chapter:s.number,page:s.page,ratio:s.ratio};s.book.updatedAt=Date.now();persist(null);
 }
 function schedulePosition(){clearTimeout(posTimer);posTimer=setTimeout(savePosition,250)}
@@ -374,7 +388,7 @@ function renderStars(){
  const paint=()=>{const q=$('#starQuery').value.toLowerCase();$('#starGrid').innerHTML=S().filter(x=>(x.text+' '+x.note+' '+x.title).toLowerCase().includes(q)).map(x=>`<article class="panel"><blockquote>${esc(x.text)}</blockquote><p>${esc(x.note||'')}</p><small>${esc(x.title||'已删除的来源')}${x.chapter?' · 第 '+x.chapter+' 章':''}</small><div class="toolbar"><button class="pill" data-vl="star-open" data-id="${esc(x.id)}">返回原文</button><button class="pill" data-vl="star-edit" data-id="${esc(x.id)}">批注</button><button class="pill" data-vl="star-delete" data-id="${esc(x.id)}">删除</button></div></article>`).join('')||'<div class="empty">还没有摘录</div>'};$('#starQuery').oninput=paint;paint();
 }
 function closeSession(){
- if(!session)return;savePosition();session.observer?.disconnect();job++;cache.clear();cancelCurl();session=null;closeBookTheme();dialog.classList.remove('vl-book-open');if($('#vlReader')){$('#vlReader').hidden=true;$('#vlBody').replaceChildren()}selectedText='';if(currentPage==='books')render();
+ if(!session)return;savePosition();session.observer?.disconnect();job++;cache.clear();chapterCache.clear();cancelCurl();session=null;closeBookTheme();dialog.classList.remove('vl-book-open');if($('#vlReader')){$('#vlReader').hidden=true;$('#vlBody').replaceChildren()}selectedText='';if(currentPage==='books')render();
 }
 dialog.addEventListener('close',closeSession);
 window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(session&&!session.loading&&!session.turning)layoutReader(session.ratio)},120)});
@@ -521,7 +535,7 @@ async function restoreArchive(a,mode,cats){
  }catch(err){for(const id of stagedBooks)await eraseBook(id).catch(console.warn);for(const id of stagedAudio)await deleteAudioRecord(id).catch(console.warn);throw err}
  // Old audio and chapters intentionally survive replacement; never prune them inside import.
  audio.pause();localTrackUrls.forEach(url=>URL.revokeObjectURL(url));localTrackUrls.clear();
- state=newState;cache.clear();applyActiveTheme(getActiveTheme());await initializePersistentAudio();
+ state=newState;cache.clear();chapterCache.clear();applyActiveTheme(getActiveTheme());await initializePersistentAudio();
 }
 async function storageDialog(){
  const histories=state.stories.filter(s=>s.history?.length),draftKeys=Object.keys(localExtras()).filter(k=>k.startsWith(DRAFT));
@@ -533,7 +547,7 @@ async function storageDialog(){
  const orphans=Object.keys(coverAssets||{}).filter(k=>!used.has(k));
  const orphanSize=orphans.reduce((sum,id)=>sum+bytes(coverAssets[id]),0);
  let estimate='';try{const e=await navigator.storage.estimate();estimate='浏览器估计本站使用 '+human(e.usage||0)+'；实际空间释放量可能不同。'}catch{}
- const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="cache" ${cache.size?'':'disabled'}> 本次阅读临时缓存 · ${cache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><p class="muted">草稿与历史删除后不可恢复。不会清除正式正文、音频或藏书；容量是应用数据的逻辑大小。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
+ const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="cache" ${(cache.size+chapterCache.size)?'':'disabled'}> 本次阅读临时缓存 · ${cache.size+chapterCache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><p class="muted">草稿与历史删除后不可恢复。不会清除正式正文、音频或藏书；容量是应用数据的逻辑大小。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
  const f=d.querySelector('form');f.onchange=()=>d.querySelector('#vlCleanEstimate').textContent='预计清理 '+human((f.elements.history.checked?historySize:0)+(f.elements.drafts.checked?draftSize:0)+(f.elements.covers.checked?orphanSize:0))+'（不含内存缓存）';
  f.onsubmit=e=>{e.preventDefault();if(![...f.querySelectorAll('input')].some(x=>x.checked))return toast('请选择要清理的项目');
    if(!confirm('确认删除所选历史/草稿/缓存？正式收藏不会受影响。'))return;
@@ -542,7 +556,7 @@ async function storageDialog(){
      if(f.elements.covers.checked){state.coverAssets={...(state.coverAssets||{})};for(const k of orphans)delete state.coverAssets[k]}
      if(f.elements.drafts.checked)draftKeys.forEach(k=>localStorage.removeItem(k));
      if(!persist(null))throw Error('无法保存清理结果');
-     if(f.elements.cache.checked)cache.clear();d.close();render();toast('已清理选择的数据');void storageDialog();
+     if(f.elements.cache.checked){cache.clear();chapterCache.clear()}d.close();render();toast('已清理选择的数据');void storageDialog();
    }catch(err){state.stories=oldStories;state.coverAssets=oldAssets;for(const [k,v] of Object.entries(oldDrafts))if(v!==null)localStorage.setItem(k,v);msgError(err)}
  };
 }
