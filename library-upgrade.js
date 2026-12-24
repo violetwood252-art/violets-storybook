@@ -220,32 +220,65 @@ function importDialog(){
   if(importBusy)return;
   const d=modal('bookImport','导入长篇藏书',`<form><label>聊天文件<input type="file" accept=".jsonl,application/jsonl,text/plain" required name="file"></label><label>书名（可选）<input name="title" maxlength="160" placeholder="默认使用文件名"></label><label>模型思考内容<select name="thinking"><option value="remove">导入时删除明确的思考内容（瘦身）</option><option value="hide">保留内容，阅读时隐藏</option><option value="keep">保留并显示</option></select></label><label class="vl-check"><input name="showUser" type="checkbox"> 阅读时显示 U 的回复</label><p class="muted">每条 Char 回复为一章，默认使用当前选中的回复，其他 Swipe 保留。原 JSONL 文件不受影响。</p><p role="status" class="muted" id="importStatus"></p><div class="modal-actions"><button class="button primary" type="submit">导入藏书</button></div></form>`);
   const f=d.querySelector('form');f.onsubmit=async e=>{e.preventDefault();if(importBusy)return;importBusy=true;const btn=f.querySelector('button[type="submit"]');btn.disabled=true;d.querySelector('.modal-head button').disabled=true;const lock=e=>e.preventDefault();d.addEventListener('cancel',lock);
-    try{await importBook(f.elements.file.files[0],{title:f.elements.title.value.trim(),thinking:f.elements.thinking.value,showUser:f.elements.showUser.checked},n=>d.querySelector('#importStatus').textContent='已整理 '+n+' 章…');d.close();go('books')}
+    try{await importBook(f.elements.file.files[0],{title:f.elements.title.value.trim(),thinking:f.elements.thinking.value,showUser:f.elements.showUser.checked},n=>d.querySelector('#importStatus').textContent='已整理 '+n+' 章…');d.close();resetBookFilters();go('books')}
     catch(err){d.querySelector('#importStatus').textContent=err.message;msgError(err)}
     finally{importBusy=false;btn.disabled=false;d.querySelector('.modal-head button').disabled=false;d.removeEventListener('cancel',lock)}
   };
 }
+let bookRoleFilter='',bookSeriesValue='',bookQueryValue='';
+function bookRoleNames(b){return state.characters.filter(c=>(b.characterIds||[]).includes(c.id)).map(c=>c.name)}
+function bookRoleLabel(b){const names=bookRoleNames(b);if(names.length)return names.join('、');const raw=String(b.characterName||'').trim();return raw&&!/^(unused|undefined|null)$/i.test(raw)?raw:'未关联角色'}
+function resetBookFilters(){bookRoleFilter='';bookSeriesValue='';bookQueryValue=''}
 function bookCards(){
   const area=$('#bookGrid');if(!area)return;
-  const q=($('#bookQuery')?.value||'').trim().toLowerCase(),layout=state.settings.bookLayout||'cover',series=$('#bookSeriesFilter')?.value||'';
-  const list=B().filter(b=>(!series||b.seriesId===series)&&[b.title,b.summary,b.characterName,...(b.tags||[])].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.updatedAt-a.updatedAt);
+  bookQueryValue=$('#bookQuery')?.value||'';bookSeriesValue=$('#bookSeriesFilter')?.value||'';
+  const q=bookQueryValue.trim().toLowerCase(),layout=state.settings.bookLayout||'cover',series=bookSeriesValue;
+  const list=B().filter(b=>(!bookRoleFilter||(b.characterIds||[]).includes(bookRoleFilter))&&(!series||b.seriesId===series)&&[b.title,b.summary,bookRoleLabel(b),seriesName(b.seriesId),...(b.tags||[])].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.updatedAt-a.updatedAt);
   area.className='vl-book-grid '+(layout==='list'?'vl-list':'');
-  area.innerHTML=list.map(b=>{const img=safeImageSource(b.coverUrl||b.cover);return `<article class="vl-book-card"><button class="vl-book-cover" data-vl="read" data-id="${esc(b.id)}" aria-label="阅读 ${esc(b.title)}">${img?`<img loading="lazy" src="${esc(img)}" alt="">`:'<span>✧<br>Violet’s<br>Storybook</span>'}</button><div class="vl-book-info"><button data-vl="read" data-id="${esc(b.id)}" class="vl-book-title">${esc(b.title)}</button><small>${b.chapterCount} 章 · ${Number(b.words||0).toLocaleString()} 字</small><small>${esc(b.characterName||seriesName(b.seriesId))} · ${Math.floor(((b.position?.chapter||1)-1+(b.position?.ratio||0))/Math.max(1,b.chapterCount)*100)}%</small><button data-vl="manage" data-id="${esc(b.id)}" class="pill" aria-label="管理 ${esc(b.title)}">···</button></div></article>`}).join('')||'<div class="empty"><strong>这里还没有符合条件的藏书</strong>导入一份酒馆聊天记录，开始阅读。</div>';
+  area.innerHTML=list.map(b=>{const img=safeImageSource(b.coverUrl||b.cover);return `<article class="vl-book-card" data-book-id="${esc(b.id)}"><button class="vl-book-cover" data-vl="read" data-id="${esc(b.id)}" aria-label="阅读 ${esc(b.title)}">${img?`<img loading="lazy" src="${esc(img)}" alt="">`:'<span>✧<br>Violet’s<br>Storybook</span>'}</button><div class="vl-book-info"><button data-vl="read" data-id="${esc(b.id)}" class="vl-book-title">${esc(b.title)}</button><small>${b.chapterCount} 章 · ${Number(b.words||0).toLocaleString()} 字</small><small class="vl-book-roles">${esc(bookRoleLabel(b))} · ${Math.floor(((b.position?.chapter||1)-1+(b.position?.ratio||0))/Math.max(1,b.chapterCount)*100)}%</small>${b.seriesId&&state.series.some(series=>series.id===b.seriesId)?`<small class="vl-book-series">${esc(seriesName(b.seriesId))}</small>`:''}<button data-vl="manage" data-id="${esc(b.id)}" class="pill" aria-label="管理 ${esc(b.title)}">···</button></div></article>`}).join('')||'<div class="empty"><strong>这里还没有符合条件的藏书</strong>'+ (bookRoleFilter||q||series?'请调整筛选条件。':'导入一份酒馆聊天记录，开始阅读。')+'</div>';
 }
 function renderBooks(){
-  const area=$('#pageContent');area.innerHTML=headerSection('长篇藏书','', '<button class="button primary" data-vl="import">＋ 导入 JSONL</button>')+`<div class="toolbar"><input id="bookQuery" placeholder="搜索书名、角色、标签"><select id="bookSeriesFilter" class="select"><option value="">全部系列</option>${state.series.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select><button class="pill" data-vl="layout">${state.settings.bookLayout==='list'?'切换封面':'切换列表'}</button></div><div id="bookGrid"></div>`;
-  $('#bookQuery').oninput=bookCards;$('#bookSeriesFilter').onchange=bookCards;bookCards();
+  const role=state.characters.find(c=>c.id===bookRoleFilter);if(!role)bookRoleFilter='';
+  if(bookSeriesValue&&!state.series.some(s=>s.id===bookSeriesValue))bookSeriesValue='';
+  const area=$('#pageContent');area.innerHTML=headerSection('长篇藏书','', '<button class="button primary" data-vl="import">＋ 导入 JSONL</button>')+
+    (role?`<div class="toolbar vl-book-role-filter"><span>正在查看「${esc(role.name)}」明确关联的藏书</span><button type="button" class="pill" data-vl="all-books">查看全部藏书</button></div>`:'')+
+    `<div class="toolbar"><input id="bookQuery" placeholder="搜索书名、角色、标签"><select id="bookSeriesFilter" class="select"><option value="">全部系列</option>${state.series.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select><button class="pill" data-vl="layout">${state.settings.bookLayout==='list'?'切换封面':'切换列表'}</button></div><div id="bookGrid"></div>`;
+  $('#bookQuery').value=bookQueryValue;$('#bookSeriesFilter').value=bookSeriesValue;$('#bookQuery').oninput=bookCards;$('#bookSeriesFilter').onchange=bookCards;bookCards();
+}
+function enhanceBookRelations(){
+ if(currentPage==='characters'){
+   $$('#pageContent [data-action="character-stories"]').forEach(button=>{
+     const id=button.dataset.id,panel=button.closest('.panel'),role=state.characters.find(c=>c.id===id);if(!panel||!role)return;
+     const stories=state.stories.filter(st=>(st.characterIds||[]).includes(id)).length,books=B().filter(b=>(b.characterIds||[]).includes(id)).length;
+     const count=panel.querySelector(':scope > p');if(count)count.textContent='关联番外：'+stories+' 篇 · 关联藏书：'+books+' 本';
+     button.textContent='查看关联番外';const actions=document.createElement('div');actions.className='vl-role-reading-actions';button.before(actions);actions.append(button);
+     const link=document.createElement('button');link.type='button';link.className='button secondary';link.dataset.vl='character-books';link.dataset.id=id;link.textContent='查看关联藏书';actions.append(link);
+   });
+   const message=$('#pageContent .section-head p');if(message)message.textContent='角色档案可与番外、长篇藏书多对多关联。';
+   const rule=[...$$('#pageContent .panel')].find(p=>p.querySelector('h3')?.textContent==='角色关联规则');if(rule)rule.querySelector('p').textContent='同一角色可关联多篇番外或多本藏书，作品也可关联多个角色。角色主题音乐仍可作为番外默认配乐。';
+ }else if(currentPage==='series'){
+   $$('#pageContent [data-action="edit-series"]').forEach(button=>{
+     const id=button.dataset.id,row=button.closest('.list-row'),panel=row?.parentElement,contents=panel?.querySelector('.violet-series-contents');if(!contents)return;
+     const stories=state.stories.filter(st=>st.seriesId===id),books=B().filter(b=>b.seriesId===id).sort((a,b)=>b.updatedAt-a.updatedAt);
+     const count=row.querySelector('.list-main small');if(count)count.textContent=stories.length+' 篇番外 · '+books.length+' 本藏书';
+     if(!books.length)return;
+     const group=document.createElement('section');group.className='vl-series-book-group';
+     group.innerHTML='<h3 class="vl-series-group-heading">长篇藏书</h3>'+books.map(b=>{const cover=safeImageSource(b.coverUrl||b.cover);return `<div class="list-row vl-series-book" data-book-id="${esc(b.id)}"><div class="list-icon vl-series-book-icon">${cover?`<img src="${esc(cover)}" alt="" loading="lazy">`:'▤'}</div><div class="list-main"><strong>${esc(b.title)}</strong><small>${b.chapterCount} 章 · ${Number(b.words||0).toLocaleString()} 字</small></div><button type="button" data-vl="read" data-id="${esc(b.id)}" aria-label="阅读 ${esc(b.title)}">阅读</button></div>`}).join('');
+     if(stories.length){const heading=document.createElement('h3');heading.className='vl-series-group-heading';heading.textContent='番外收藏';contents.prepend(heading)}
+     contents.prepend(group);
+   });
+ }
 }
 function bookMenu(b){
  const d=modal('bookMenu','管理藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><div class="vl-book-menu"><button class="pill" data-vl="update-book" data-id="${esc(b.id)}">更新藏书</button><button class="pill" data-vl="edit-book" data-id="${esc(b.id)}">整理藏书</button><button class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button></div>`);return d;
 }
 function manageBook(b){
- const d=modal('bookManage','整理藏书',`<form><label>书名<input name="title" required maxlength="160" value="${esc(b.title)}"></label><label>简介<textarea name="summary" rows="3">${esc(b.summary||'')}</textarea></label><label>系列<select name="seriesId"><option value="">未分类</option>${state.series.map(s=>`<option value="${esc(s.id)}" ${b.seriesId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><label>关联角色<select name="characters" multiple size="4">${state.characters.map(c=>`<option value="${esc(c.id)}" ${(b.characterIds||[]).includes(c.id)?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><label>标签<input name="tags" value="${esc((b.tags||[]).join('，'))}"></label><label>阅读主题<select name="themeId"><option value="">继承全局</option>${state.themes.map(t=>`<option value="${esc(t.id)}" ${b.themeId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><label>配乐歌单<select name="playlistId"><option value="">保持当前音乐</option>${state.playlists.map(p=>`<option value="${esc(p.id)}" ${b.playlistId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><div class="modal-actions"><button type="button" class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button><button class="button primary" type="submit">保存</button></div></form>`);
+ const d=modal('bookManage','整理藏书',`<form><label>书名<input name="title" required maxlength="160" value="${esc(b.title)}"></label><label>简介<textarea name="summary" rows="3">${esc(b.summary||'')}</textarea></label><label>系列<select name="seriesId"><option value="">未分类</option>${state.series.map(s=>`<option value="${esc(s.id)}" ${b.seriesId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><fieldset class="vl-role-selection"><legend>关联角色</legend><div class="vl-role-options">${state.characters.map(c=>`<label class="vl-role-option"><input type="checkbox" name="characters" value="${esc(c.id)}" ${(b.characterIds||[]).includes(c.id)?'checked':''}><span>${esc(c.name)}</span></label>`).join('')||'<span class="muted">请先在角色档案中新建角色</span>'}</div></fieldset><label>标签<input name="tags" value="${esc((b.tags||[]).join('，'))}"></label><label>阅读主题<select name="themeId"><option value="">继承系列 / 全局</option>${state.themes.map(t=>`<option value="${esc(t.id)}" ${b.themeId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><label>配乐歌单<select name="playlistId"><option value="">保持当前音乐</option>${state.playlists.map(p=>`<option value="${esc(p.id)}" ${b.playlistId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><div class="modal-actions"><button type="button" class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button><button class="button primary" type="submit">保存</button></div></form>`);
  const f=d.querySelector('form');ensureStoryCoverFields(f);fillReusableCovers(f,b.id);
  f.elements.coverUrl.value=/^https?:\/\//i.test(safeImageSource(b.coverUrl||b.cover))?safeImageSource(b.coverUrl||b.cover):'';
  f.onsubmit=async e=>{e.preventDefault();const old=structuredClone(b);
    try{let cover=b.cover||b.coverUrl||'';if(f.elements.coverFile.files[0])cover=await imageFileToDataURL(f.elements.coverFile.files[0]);else if(reusableCover(f))cover=reusableCover(f);else if(f.elements.coverUrl.value){if(!/^https?:\/\//i.test(f.elements.coverUrl.value))throw Error('请输入 http/https 封面地址');cover=f.elements.coverUrl.value.trim()}
-     Object.assign(b,{title:f.elements.title.value.trim(),summary:f.elements.summary.value,seriesId:f.elements.seriesId.value,characterIds:[...f.elements.characters.selectedOptions].map(x=>x.value),tags:f.elements.tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),themeId:f.elements.themeId.value,playlistId:f.elements.playlistId.value,cover,coverUrl:/^https?:\/\//i.test(cover)?cover:'',updatedAt:Date.now()});
+     Object.assign(b,{title:f.elements.title.value.trim(),summary:f.elements.summary.value,seriesId:f.elements.seriesId.value,characterIds:[...f.querySelectorAll('[name=characters]:checked')].map(x=>x.value),tags:f.elements.tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),themeId:f.elements.themeId.value,playlistId:f.elements.playlistId.value,cover,coverUrl:/^https?:\/\//i.test(cover)?cover:'',updatedAt:Date.now()});
      if(!persist(null)){Object.assign(b,old);return}d.close();render();toast('藏书已保存');
    }catch(err){Object.assign(b,old);msgError(err)}
  };
@@ -297,7 +330,7 @@ window.violetBookPreview=async (id,rules)=>{const book=bookBy(id),row=book&&awai
 function bookUI(){
   if($('#vlReader'))return $('#vlReader');
   const el=document.createElement('section');el.id='vlReader';
-  el.innerHTML=`<header class="vl-reader-head"><span id="vlBookTitle"></span><button class="pill" data-vl="tools" aria-label="阅读工具">☰</button></header><div id="vlViewport"><article id="vlBody" class="reader-body story-body"></article><div id="vlCurl" hidden></div></div><footer class="vl-reader-foot"><span id="vlProgress"></span><span id="vlPercent"></span></footer><div id="vlTools" hidden><div class="vl-toolrow"><button data-vl="close-reader">返回</button><button data-vl="toc">目录</button><button data-vl="prev-ch">上一章</button><button data-vl="next-ch">下一章</button><button data-vl="prefs">排版</button><button data-vl="star">摘星</button><button data-vl="more">更多</button></div><input id="vlJump" type="range" min="0" max="0" value="0" aria-label="本章阅读进度"></div>`;
+  el.innerHTML=`<header class="vl-reader-head"><span id="vlBookTitle"></span><button class="pill" data-vl="tools" aria-label="阅读工具">☰</button></header><div id="vlViewport"><article id="vlBody" class="reader-body story-body"></article><div id="vlCurl" hidden></div></div><footer class="vl-reader-foot"><span id="vlProgress"></span><span id="vlPercent"></span></footer><div id="vlTools" hidden><div class="vl-toolrow"><button data-vl="close-reader">返回</button><button data-vl="toc">目录</button><button data-vl="prev-ch">上一章</button><button data-vl="next-ch">下一章</button><button data-vl="prefs">排版</button><button data-vl="star">摘星</button><button data-vl="more">更多</button></div><div class="vl-jump-label"><label for="vlJump">本章阅读进度</label><output id="vlJumpValue" for="vlJump"></output></div><input id="vlJump" type="range" min="0" max="0" value="0" aria-label="本章阅读进度"></div>`;
   dialog.append(el);const vp=el.querySelector('#vlViewport');
   vp.addEventListener('pointerdown',pointerDown);vp.addEventListener('pointermove',pointerMove);vp.addEventListener('pointerup',pointerUp);vp.addEventListener('pointercancel',cancelGesture);vp.addEventListener('lostpointercapture',e=>{if(e.target===vp&&pointer?.id===e.pointerId)cancelGesture()});
   vp.addEventListener('click',e=>{
@@ -330,13 +363,13 @@ async function openBook(b,n=b.position?.chapter||1,location=null){
    state.player.playlistId=b.playlistId;const tracks=activePlayerTrackList();
    if(state.settings.autoPlay&&tracks.length)void playTrack(tracks[0].id);
  }
- await loadChapter(n,location?.ratio??(n===b.position?.chapter?b.position?.ratio||0:0));
+ await loadChapter(n,location?.ratio??(n===b.position?.chapter?b.position?.ratio||0:0),Number.isInteger(location?.version)?location.version:-1);
  if(location?.text&&session?.book.id===b.id)locateExcerpt($('#vlBody'),location.text,true);
 }
 function getMode(s){return s.book.mode||'curl'}
 function layoutReader(ratio=0){
  if(!session)return;const s=session,vp=$('#vlViewport'),body=$('#vlBody');
- s.mode=getMode(s);const w=Math.max(1,vp.clientWidth),h=Math.max(1,vp.clientHeight);
+ s.mode=getMode(s);$('#vlJump').style.setProperty('--vl-jump-ink',getComputedStyle(body).color);const w=Math.max(1,vp.clientWidth),h=Math.max(1,vp.clientHeight);
  vp.classList.toggle('vl-scroll',s.mode==='scroll');vp.classList.toggle('vl-paged',s.mode!=='scroll');
  body.style.setProperty('--vl-width',w+'px');body.style.setProperty('--vl-height',h+'px');
  body.style.fontSize=(s.book.fontSize||state.settings.fontSize||17)+'px';body.style.lineHeight=String(s.book.lineHeight||state.settings.lineHeight||1.95);
@@ -358,6 +391,8 @@ function updateProgress(){
  $('#vlProgress').textContent='第 '+s.number+' 章 · '+(s.mode==='scroll'?Math.floor(s.ratio*100)+'%':(s.page+1)+' / '+s.pages+' 页');
  $('#vlPercent').textContent=Math.floor((s.number-1+s.ratio)/s.book.chapterCount*100)+'%';
  const range=$('#vlJump');range.max=s.mode==='scroll'?100:Math.max(0,s.pages-1);range.value=s.mode==='scroll'?Math.round(s.ratio*100):s.page;
+ const progress=Number(range.max)>0?Number(range.value)/Number(range.max)*100:100;range.style.setProperty('--vl-jump-fill',progress+'%');range.disabled=s.mode==='scroll'?den<=0:s.pages<=1;
+ const position=s.mode==='scroll'?Math.floor(s.ratio*100)+'%':(s.page+1)+' / '+s.pages+' 页';$('#vlJumpValue').textContent=position;range.setAttribute('aria-valuetext',position);
 }
 let posTimer,resizeTimer;
 function savePosition(){
@@ -384,16 +419,44 @@ async function loadChapter(n,ratio=0,version=-1){
   for(const i of [n-1,n+1])if(i>0&&i<=s.book.chapterCount)void chapter(s.book.id,i).catch(()=>{});
  }catch(err){if(session===s&&seq===job){s.loading=false;$('#vlBody').textContent=err.message;msgError(err)}}
 }
+function bookBookmarks(id){return S().filter(x=>x.kind==='book'&&x.type==='bookmark'&&x.sourceId===id)}
+function bookmarkRatio(item){return Math.min(1,Math.max(0,Number(item.ratio)||0))}
+function bookmarkVersion(item){return Number.isInteger(item.version)&&item.version>=0?item.version:-1}
+function deleteStarRecord(item){
+ if(!item||!confirm('删除这条'+(item.type==='bookmark'?'书签':'摘录')+'？不会删除原文。'))return false;
+ const old=S();state.stars=old.filter(x=>x.id!==item.id);if(!persist(null)){state.stars=old;return false}
+ expandedStars.delete(item.id);toast(item.type==='bookmark'?'书签已删除':'摘录已删除');return true;
+}
 function openDir(){
- const s=session;if(!s)return;
- const d=modal('bookDirectory','章节目录',`<div class="toolbar"><input type="search" id="dirQuery" placeholder="章节号、标题、正文"><button class="pill" id="dirSort">倒序</button></div><p class="muted" id="dirCount">读取目录中…</p><div class="vl-directory" id="dirWindow" tabindex="0"><div id="dirSpace"></div></div>`);
- let all=[],shown=[],desc=false,seq=0;
- const win=d.querySelector('#dirWindow'),space=d.querySelector('#dirSpace'),query=d.querySelector('#dirQuery'),rowH=72;
+ const s=session;if(!s||s.loading)return;
+ const d=modal('bookDirectory','章节目录',`<div class="vl-directory-tabs" aria-label="目录与书签"><button type="button" id="dirChapterTab" aria-pressed="true" aria-controls="dirChapterPane">目录</button><button type="button" id="dirBookmarkTab" aria-pressed="false" aria-controls="dirBookmarkPane">书签 (${bookBookmarks(s.book.id).length})</button></div><div id="dirChapterPane"><div class="toolbar"><input type="search" id="dirQuery" placeholder="章节号、标题、正文"><button class="pill" id="dirSort">倒序</button></div><p class="muted" id="dirCount">读取目录中…</p><div class="vl-directory" id="dirWindow" tabindex="0"><div id="dirSpace"></div></div></div><div id="dirBookmarkPane" hidden><div class="vl-bookmark-list" id="dirBookmarks"></div></div>`);
+ let all=[],shown=[],desc=false,seq=0,bookmarkLimit=80,bookmarkView=false,loaded=false;
+ const win=d.querySelector('#dirWindow'),space=d.querySelector('#dirSpace'),query=d.querySelector('#dirQuery'),rowH=72,marks=d.querySelector('#dirBookmarks'),chapterPane=d.querySelector('#dirChapterPane'),bookmarkPane=d.querySelector('#dirBookmarkPane'),chapterTab=d.querySelector('#dirChapterTab'),bookmarkTab=d.querySelector('#dirBookmarkTab');
  function paint(){
+   if(bookmarkView)return;
    const start=Math.max(0,Math.floor(win.scrollTop/rowH)-5),end=Math.min(shown.length,start+Math.ceil(win.clientHeight/rowH)+12);
    space.style.height=shown.length*rowH+'px';space.innerHTML=shown.slice(start,end).map((r,i)=>`<button class="vl-dir-row ${r.number===s.number?'current':''}" style="top:${(start+i)*rowH}px" data-number="${r.number}"><span>第 ${r.number} 章 · ${esc(r.title)}</span><small>${r.words} 字 · ${esc(r.excerpt||'')}</small></button>`).join('');
  }
- function setRows(list,locate=false){shown=desc?[...list].reverse():list;d.querySelector('#dirCount').textContent='共 '+shown.length+' 章';space.style.height=shown.length*rowH+'px';win.scrollTop=locate?Math.max(0,shown.findIndex(r=>r.number===s.number)*rowH-rowH):0;paint()}
+ function setRows(list,locate=false){shown=desc?[...list].reverse():list;d.querySelector('#dirCount').textContent='共 '+shown.length+' 章';space.style.height=shown.length*rowH+'px';if(!bookmarkView){win.scrollTop=locate?Math.max(0,shown.findIndex(r=>r.number===s.number)*rowH-rowH):0;paint()}}
+ function paintBookmarks(){
+   const items=bookBookmarks(s.book.id).slice().sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),names=new Map(all.map(r=>[r.number,r.title]));bookmarkTab.textContent='书签 ('+items.length+')';
+   marks.innerHTML=items.slice(0,bookmarkLimit).map(m=>`<div class="vl-bookmark-row" data-bookmark-id="${esc(m.id)}"><button type="button" class="vl-bookmark-open" data-bookmark-open="${esc(m.id)}"><strong>第 ${esc(m.chapter)} 章${names.get(m.chapter)?' · '+esc(names.get(m.chapter)):''}</strong><small>本章进度 ${Math.round(bookmarkRatio(m)*100)}%${m.note?' · '+esc(m.note):''}</small></button><button type="button" class="pill vl-bookmark-delete" data-bookmark-delete="${esc(m.id)}" aria-label="删除第 ${esc(m.chapter)} 章的这条书签">删除</button></div>`).join('')||'<div class="empty">还没有书签</div>';
+   if(items.length>bookmarkLimit)marks.insertAdjacentHTML('beforeend','<button type="button" class="pill" id="dirBookmarkMore">显示更多书签</button>');
+ }
+ function switchTab(showMarks){
+   bookmarkView=showMarks;chapterPane.hidden=showMarks;bookmarkPane.hidden=!showMarks;chapterTab.setAttribute('aria-pressed',String(!showMarks));bookmarkTab.setAttribute('aria-pressed',String(showMarks));
+   if(showMarks){paintBookmarks();return}
+   if(!loaded)return;setRows(desc?[...shown].reverse():shown,true);
+ }
+ chapterTab.onclick=()=>switchTab(false);bookmarkTab.onclick=()=>switchTab(true);
+ marks.onclick=e=>{
+   if(e.target.closest('#dirBookmarkMore')){bookmarkLimit+=80;paintBookmarks();return}
+   const target=e.target.closest('[data-bookmark-open],[data-bookmark-delete]');if(!target)return;
+   const m=bookBookmarks(s.book.id).find(x=>x.id===(target.dataset.bookmarkOpen||target.dataset.bookmarkDelete));if(!m)return;
+   if(target.dataset.bookmarkDelete){if(deleteStarRecord(m))paintBookmarks();return}
+   if(!Number.isInteger(m.chapter)||m.chapter<1||m.chapter>s.book.chapterCount){toast('书签指向的章节已不存在。');return}
+   d.close();$('#vlTools').hidden=true;void loadChapter(m.chapter,bookmarkRatio(m),bookmarkVersion(m));
+ };
  win.onscroll=paint;win.onclick=e=>{const b=e.target.closest('[data-number]');if(b){d.close();$('#vlTools').hidden=true;void loadChapter(+b.dataset.number)}};
  d.querySelector('#dirSort').onclick=()=>{desc=!desc;d.querySelector('#dirSort').textContent=desc?'正序':'倒序';void search()};
  async function search(){
@@ -406,7 +469,7 @@ function openDir(){
  }
  let timer;query.oninput=()=>{clearTimeout(timer);seq++;timer=setTimeout(search,250);d.querySelector('#dirCount').textContent='搜索中…'};
  d.addEventListener('close',()=>{seq++;clearTimeout(timer)});
- toc(s.book.id).then(rows=>{if(d.open){all=rows.sort((a,b)=>a.number-b.number);setRows(all,true)}}).catch(msgError);
+ toc(s.book.id).then(rows=>{if(d.open){loaded=true;all=rows.sort((a,b)=>a.number-b.number);if(query.value.trim())void search();else setRows(all,true);if(bookmarkView)paintBookmarks()}}).catch(msgError);
 }
 function prefs(){
  const s=session;if(!s)return;const b=s.book;
@@ -415,7 +478,7 @@ function prefs(){
 }
 function moreBook(){
  const s=session;if(!s||s.loading||!s.row)return;const d=modal('bookMore','本章',`<div class="toolbar"><button class="pill" id="vlBookmark">保存书签</button><button class="pill" id="vlRename">修改章名</button><button class="pill" id="vlRaw">查看正文源码</button><button class="pill" id="vlSource">关闭美化阅读</button></div>${s.row?.message.swipes?.length>1?`<label>查看其他回复版本<select id="vlSwipe"><option value="-1">原选中回复</option>${s.row.message.swipes.map((x,i)=>`<option value="${i}">版本 ${i+1}</option>`).join('')}</select></label>`:''}`);
- d.querySelector('#vlBookmark').onclick=()=>{addBookmark();d.close()};
+ d.querySelector('#vlBookmark').onclick=()=>{if(addBookmark())d.close()};
  d.querySelector('#vlRename').onclick=async()=>{const t=prompt('章节标题',s.row.title);if(!t?.trim())return;const old=s.row.title;s.row.title=t.trim().slice(0,120);try{await writeChapters([s.row]);d.close();await loadChapter(s.number,s.ratio,s.version)}catch(err){s.row.title=old;msgError(err)}};
  d.querySelector('#vlRaw').onclick=()=>{modal('bookSource','章节源码','<pre class="source-box">'+esc(s.row.message.mes)+'</pre>')};
  d.querySelector('#vlSource').onclick=()=>{d.close();$('#vlBody').innerHTML=bodyHTML({body:readingText(s.row.message,s.book.thinking)});layoutReader(s.ratio)};
@@ -502,8 +565,12 @@ function locateExcerpt(root,quote,book=false){
  if(window.CSS?.highlights&&typeof Highlight==='function'){CSS.highlights.set('violet-excerpt',new Highlight(range));setTimeout(()=>CSS.highlights.delete('violet-excerpt'),3200)}
 }
 function addBookmark(){
- const s=session;if(!s||s.loading)return;const item={id:uid('star'),kind:'book',type:'bookmark',sourceId:s.book.id,chapter:s.number,ratio:s.ratio,text:'书签 · '+s.row.title,note:'',title:s.book.title,createdAt:Date.now()},old=S();
- state.stars=[item,...old];if(!persist(null)){state.stars=old;return}toast('已将书签收入摘星集');
+ const s=session;if(!s||s.loading||s.turning||!s.row)return false;
+ const ratio=bookmarkRatio(s),version=bookmarkVersion(s);
+ const existing=bookBookmarks(s.book.id).some(m=>m.chapter===s.number&&bookmarkVersion(m)===version&&Math.abs(bookmarkRatio(m)-ratio)<(s.mode==='scroll'?.001:.000001));
+ if(existing){toast('当前位置已有书签，可在目录 → 书签查看。');return true}
+ const item={id:uid('star'),kind:'book',type:'bookmark',sourceId:s.book.id,chapter:s.number,ratio,version,text:'书签 · '+s.row.title,note:'',title:s.book.title,createdAt:Date.now()},old=S();
+ state.stars=[item,...old];if(!persist(null)){state.stars=old;return false}toast('书签已保存 · 目录 → 书签');return true;
 }
 function addStar(kind,id,n,text){
  if(!text?.trim())return toast('请先长按选择要收藏的文字');
@@ -513,23 +580,25 @@ function addStar(kind,id,n,text){
 let selectedText='';
 document.addEventListener('selectionchange',()=>{const sel=getSelection();if(sel?.toString().trim()&&(sel.anchorNode?.parentElement?.closest('#vlBody,#readerBody')))selectedText=sel.toString()});
 const expandedStars=new Set();
-let starQuery='',starSource='';
+let starQuery='',starSource='',starKind='';
+function resetStarFilters(){starQuery='';starSource='';starKind=''}
 function starSourceKey(x){return x.kind+':'+x.sourceId}
 function starTitle(x){return (x.kind==='book'?bookBy(x.sourceId)?.title:state.stories.find(st=>st.id===x.sourceId)?.title)||x.title||'已删除的来源'}
 function renderStars(){
  const sources=new Map(S().map(x=>[starSourceKey(x),starTitle(x)]));if(!sources.has(starSource))starSource='';
- $('#pageContent').innerHTML=headerSection('摘星集','收藏故事里想留住的片段。')+`<div class="toolbar vl-star-toolbar"><input type="search" id="starQuery" placeholder="搜索摘录、书名、批注" aria-label="搜索摘星"><select id="starSource" aria-label="按作品筛选"><option value="">全部作品</option>${[...sources].map(([id,title])=>`<option value="${esc(id)}">${esc(title)}</option>`).join('')}</select></div><div id="starGrid" class="vl-star-grid"></div>`;
+ $('#pageContent').innerHTML=headerSection('摘星集','收藏故事里想留住的片段。')+`<div class="toolbar vl-star-toolbar"><input type="search" id="starQuery" placeholder="搜索摘录、书名、批注" aria-label="搜索摘星"><select id="starSource" aria-label="按作品筛选"><option value="">全部作品</option>${[...sources].map(([id,title])=>`<option value="${esc(id)}">${esc(title)}</option>`).join('')}</select></div><div class="vl-star-kinds" aria-label="摘星类型"><button type="button" data-star-kind="">全部</button><button type="button" data-star-kind="excerpt">摘录</button><button type="button" data-star-kind="bookmark">书签</button></div><div id="starGrid" class="vl-star-grid"></div>`;
  const query=$('#starQuery'),source=$('#starSource'),grid=$('#starGrid');query.value=starQuery;source.value=starSource;
  const paint=()=>{
    const q=query.value.trim().toLowerCase();starQuery=query.value;starSource=source.value;
-   const shown=S().filter(x=>(!starSource||starSourceKey(x)===starSource)&&[x.text,x.note,starTitle(x)].join(' ').toLowerCase().includes(q));
+   $$('#pageContent [data-star-kind]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.starKind===starKind)));
+   const shown=S().filter(x=>(!starKind||(x.type==='bookmark'?'bookmark':'excerpt')===starKind)&&(!starSource||starSourceKey(x)===starSource)&&[x.text,x.note,starTitle(x)].join(' ').toLowerCase().includes(q));
    grid.innerHTML=shown.map(x=>{
      const text=String(x.text||''),bookmark=x.type==='bookmark',long=!bookmark&&(text.length>420||text.split('\n').length>8),expanded=expandedStars.has(x.id);
      const label=(bookmark?'《':'摘自《')+starTitle(x)+'》'+(x.chapter?' · 第 '+x.chapter+' 章':'');
      return `<article class="panel vl-star-card${bookmark?' vl-star-bookmark':''}" data-star-id="${esc(x.id)}"><div class="vl-star-source">${esc(label)}</div><div class="vl-star-text${long&&!expanded?' vl-star-collapsed':''}">${esc(text)}</div>${long?`<button class="vl-star-expand" type="button" data-star-expand="${esc(x.id)}" aria-expanded="${expanded}">${expanded?'收起':'展开全文'}</button>`:''}${x.note?.trim()?`<div class="vl-star-note">${esc(x.note)}</div>`:''}<div class="vl-star-actions"><button type="button" class="vl-star-action" data-vl="star-open" data-id="${esc(x.id)}" title="返回原文" aria-label="返回原文">↗ 原文</button><button type="button" class="vl-star-action" data-vl="star-edit" data-id="${esc(x.id)}" title="编辑批注" aria-label="编辑批注">✎ 批注</button><details class="vl-star-more"><summary class="vl-star-action" aria-label="更多操作" title="更多操作">···</summary><button type="button" class="vl-star-action vl-star-delete" data-vl="star-delete" data-id="${esc(x.id)}">删除</button></details></div></article>`;
-   }).join('')||'<div class="empty">'+(S().length?'没有符合条件的摘录':'还没有摘录')+'</div>';
+   }).join('')||'<div class="empty">'+(S().length?'没有符合条件的记录':'这里还没有摘录或书签')+'</div>';
  };
- query.oninput=paint;source.onchange=paint;
+ query.oninput=paint;source.onchange=paint;$$('#pageContent [data-star-kind]').forEach(btn=>btn.onclick=()=>{starKind=btn.dataset.starKind;paint()});
  grid.onclick=e=>{const btn=e.target.closest('[data-star-expand]');if(!btn)return;const id=btn.dataset.starExpand,expanded=expandedStars.has(id);if(expanded)expandedStars.delete(id);else expandedStars.add(id);btn.setAttribute('aria-expanded',String(!expanded));btn.textContent=expanded?'展开全文':'收起';btn.closest('.vl-star-card').querySelector('.vl-star-text').classList.toggle('vl-star-collapsed',expanded)};
  paint();
 }
@@ -724,7 +793,7 @@ render=function(){
  if(currentPage==='books'||currentPage==='stars'){
    $('#pageTitle').textContent=titles[currentPage];$$('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.page===currentPage));currentPage==='books'?renderBooks():renderStars();
  }else{
-   legacyRender();
+   legacyRender();enhanceBookRelations();
    if(currentPage==='settings'){
      const oldRestore=$('#restoreFile');if(oldRestore)oldRestore.closest('.panel').querySelectorAll('p').forEach(p=>{if(p.textContent.includes('不支持 ZIP'))p.textContent='完整迁移请选择 ZIP；旧 JSON 仍可兼容导入。'});
      const panel=document.createElement('section');panel.className='panel';panel.style.marginTop='16px';panel.innerHTML='<h3>完整备份与存储管理</h3><div class="toolbar"><button class="button primary" data-vl="backup">导出完整 ZIP</button><button class="button secondary" data-vl="restore">导入 ZIP / JSON</button><button class="button secondary" data-vl="storage">安全清理</button><button class="button secondary" data-lock-access>退出登录</button></div>';
@@ -741,9 +810,13 @@ action=function(name,id,button){
 const legacyOpenReader=openReader;
 openReader=function(st){selectedText='';legacyOpenReader(st);let b=$('#readerStar');if(!b){b=document.createElement('button');b.id='readerStar';b.className='pill';b.textContent='摘星';$('#readerMusic').after(b)}b.onclick=()=>addStar('story',st.id,0,getSelection()?.toString()||selectedText)};
 $('#quickImport').onclick=()=>currentPage==='books'?importDialog():openStory();
+$('#nav [data-page=books]')?.addEventListener('click',resetBookFilters,true);
+$('#nav [data-page=stars]')?.addEventListener('click',resetStarFilters,true);
 document.addEventListener('click',e=>{
  const btn=e.target.closest('[data-vl]');if(!btn)return;const k=btn.dataset.vl,id=btn.dataset.id,b=bookBy(id),s=session,star=S().find(x=>x.id===id);
  if(k==='import')importDialog();
+ else if(k==='character-books'){if(!state.characters.some(c=>c.id===id))return;resetBookFilters();bookRoleFilter=id;go('books')}
+ else if(k==='all-books'){resetBookFilters();go('books')}
  else if(k==='layout'){state.settings.bookLayout=state.settings.bookLayout==='list'?'cover':'list';persist(null);render()}
  else if(k==='read'&&b)void openBook(b);
  else if(k==='manage'&&b)bookMenu(b);
@@ -758,9 +831,9 @@ document.addEventListener('click',e=>{
  else if(k==='prefs')prefs();
  else if(k==='more')moreBook();
  else if(k==='star'&&s)addStar('book',s.book.id,s.number,getSelection()?.toString()||selectedText);
- else if(k==='star-open'&&star){if(star.kind==='book'){const src=bookBy(star.sourceId);if(src)void openBook(src,star.chapter,{ratio:star.ratio||0,text:star.type==='bookmark'?'':star.text});else toast('原藏书已删除，摘录仍保留。')}else{const src=state.stories.find(x=>x.id===star.sourceId);if(src){openReader(src);locateExcerpt($('#readerBody'),star.text)}else toast('原番外已删除，摘录仍保留。')}}
+ else if(k==='star-open'&&star){if(star.kind==='book'){const src=bookBy(star.sourceId);if(src)void openBook(src,star.chapter,{ratio:bookmarkRatio(star),version:bookmarkVersion(star),text:star.type==='bookmark'?'':star.text});else toast('原藏书已删除，摘录仍保留。')}else{const src=state.stories.find(x=>x.id===star.sourceId);if(src){openReader(src);locateExcerpt($('#readerBody'),star.text)}else toast('原番外已删除，摘录仍保留。')}}
  else if(k==='star-edit'&&star){const text=prompt('批注',star.note||'');if(text!==null){const old=star.note;star.note=text;if(!persist(null))star.note=old;render()}}
- else if(k==='star-delete'&&star&&confirm('删除这条摘录？不会删除原文。')){const old=S();state.stars=old.filter(x=>x.id!==id);if(!persist(null))state.stars=old;render()}
+ else if(k==='star-delete'&&star){if(deleteStarRecord(star))render()}
  else if(k==='backup')backupDialog();else if(k==='restore')restoreDialog();else if(k==='storage')void storageDialog();
 });
 // Existing version/draft buttons: restore into the editor, never overwrite formal content without Save.

@@ -1135,10 +1135,11 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
   function deleteCharacter1105(id){
     const character=findCharacter1105(id);if(!character)return;
     const affected=(state.stories||[]).filter(st=>Array.isArray(st.characterIds)&&st.characterIds.includes(id)).length;
-    const message=`确定删除角色「${character.name}」吗？\n\n该角色关联的 ${affected} 篇番外仍会完整保留，只移除此角色的关联。\n此操作不可撤销。`;
+    const affectedBooks=(state.books||[]).filter(b=>Array.isArray(b.characterIds)&&b.characterIds.includes(id)).length;
+    const message=`确定删除角色「${character.name}」吗？\n\n该角色关联的 ${affected} 篇番外及 ${affectedBooks} 本藏书仍会完整保留，只移除此角色的关联。\n此操作不可撤销。`;
     if(!confirm(message))return;
     const previousCharacters=state.characters;
-    const previousAssociations=(state.stories||[]).map(st=>({st,ids:st.characterIds}));
+    const previousAssociations=[...(state.stories||[]),...(state.books||[])].map(st=>({st,ids:st.characterIds}));
     state.characters=state.characters.filter(c=>c.id!==id);
     for(const {st} of previousAssociations){
       if(Array.isArray(st.characterIds)&&st.characterIds.includes(id)){
@@ -1150,7 +1151,7 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
       for(const {st,ids} of previousAssociations)st.characterIds=ids;
       return;
     }
-    toast('角色已删除；所有番外及正文均已保留。');render();
+    toast('角色已删除；所有番外、藏书及正文均已保留。');render();
   }
 
   function showDialog1105(id,html){

@@ -70,3 +70,44 @@
 #vlCurl .vl-curl-fold{background-color:var(--vl-curl-paper,#fffdf8);background-image:linear-gradient(90deg,#0006 0%,#0002 18%,#fff3 42%,#fff6 56%,#0001 78%,#0005 100%);border:1px solid #0002;box-shadow:10px 0 25px #0005,-3px 0 8px #0003;isolation:isolate}
 #vlCurl[data-dir="-1"] .vl-curl-fold{background-image:linear-gradient(270deg,#0006 0%,#0002 18%,#fff3 42%,#fff6 56%,#0001 78%,#0005 100%);box-shadow:-10px 0 25px #0005,3px 0 8px #0003}
 #vlCurl .vl-curl-back{opacity:.045}
+
+/* Only the long-book range control: a fine theme-colored track with a large touch target. */
+#vlTools .vl-jump-label{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-top:11px;color:var(--muted);font-size:12px;line-height:1.4}
+#vlTools .vl-jump-label label,#vlTools .vl-jump-label output{margin:0;padding:0;font:inherit;color:inherit}
+#vlTools #vlJump{--vl-jump-accent:var(--reader-progress-color,var(--vl-jump-ink,var(--ink)));--vl-jump-track:var(--line,#ddd);display:block;width:100%;height:38px!important;margin:0!important;padding:0!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:transparent!important;appearance:none!important;-webkit-appearance:none!important;accent-color:var(--vl-jump-accent);touch-action:pan-y;cursor:pointer}
+@supports (color:color-mix(in srgb,black,transparent)){#vlTools #vlJump{--vl-jump-track:color-mix(in srgb,var(--vl-jump-accent) 23%,transparent)}}
+#vlTools #vlJump::-webkit-slider-runnable-track{height:3px;border:0;border-radius:999px;background:linear-gradient(to right,var(--vl-jump-accent) 0%,var(--vl-jump-accent) var(--vl-jump-fill,0%),var(--vl-jump-track) var(--vl-jump-fill,0%),var(--vl-jump-track) 100%)}
+#vlTools #vlJump::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;border:0;border-radius:50%;margin-top:-4.5px;background:var(--vl-jump-accent)}
+#vlTools #vlJump::-moz-range-track{height:3px;border:0;border-radius:999px;background:linear-gradient(to right,var(--vl-jump-accent) 0%,var(--vl-jump-accent) var(--vl-jump-fill,0%),var(--vl-jump-track) var(--vl-jump-fill,0%),var(--vl-jump-track) 100%)}
+#vlTools #vlJump::-moz-range-thumb{width:12px;height:12px;border:0;border-radius:50%;background:var(--vl-jump-accent)}
+#vlTools #vlJump:focus-visible{outline:1px solid var(--vl-jump-accent);outline-offset:3px;border-radius:4px}
+#vlTools #vlJump:disabled{opacity:.65;cursor:default}
+
+/* Integrate book links into the existing role and folded series cards, not a new navigation module. */
+.vl-role-reading-actions{display:flex;gap:8px;flex-wrap:wrap}
+.vl-role-reading-actions button{flex:1 1 115px;min-width:0}
+.vl-book-role-filter{display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between}
+.vl-book-role-filter span{min-width:0;overflow-wrap:anywhere}
+.vl-book-series{font-size:.82em}
+.vl-series-group-heading{font-size:.86em!important;font-weight:600!important;margin:12px 0 4px!important;color:var(--muted)}
+.vl-series-book-group{min-width:0}
+.vl-series-book .list-main{min-width:0;overflow-wrap:anywhere}
+.vl-series-book-icon{overflow:hidden;flex:none}
+.vl-series-book-icon img{width:100%;height:100%;object-fit:cover}
+#bookManage .vl-role-selection{margin:0 0 12px;min-width:0;padding:0;border:0}
+#bookManage .vl-role-selection legend{padding:0;margin-bottom:6px;font:inherit}
+#bookManage .vl-role-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:4px 9px;max-height:190px;overflow:auto;overscroll-behavior:contain;padding:7px;border:1px solid var(--line);border-radius:var(--radius,6px)}
+#bookManage .vl-role-option{display:flex!important;gap:8px;align-items:center;margin:0!important;padding:7px 4px;min-height:38px;overflow-wrap:anywhere;cursor:pointer}
+#bookManage .vl-role-option input{width:17px!important;height:17px!important;min-width:17px;flex:none;margin:0!important;accent-color:var(--ink)}
+
+/* Tabs within the current directory and excerpt page. Full chapter list stays virtualized. */
+.vl-directory-tabs,.vl-star-kinds{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 12px}
+.vl-directory-tabs button,.vl-star-kinds button{border:1px solid var(--line);border-radius:6px;background:var(--paper2);color:var(--ink);padding:7px 14px;min-height:36px;cursor:pointer}
+.vl-directory-tabs button[aria-pressed="true"],.vl-star-kinds button[aria-pressed="true"]{background:var(--ink)!important;color:var(--paper2)!important;border-color:var(--ink)!important}
+#dirChapterPane[hidden],#dirBookmarkPane[hidden]{display:none!important}
+.vl-bookmark-list{display:flex;flex-direction:column;gap:5px;max-height:min(60dvh,580px);overflow:auto;overscroll-behavior:contain}
+.vl-bookmark-row{display:flex;gap:10px;align-items:center;min-width:0;padding:9px 0;border-bottom:1px solid var(--line)}
+.vl-bookmark-open{display:flex;flex-direction:column;gap:4px;text-align:left;border:0;background:transparent;flex:1;min-width:0;padding:5px;color:var(--ink);cursor:pointer;overflow-wrap:anywhere}
+.vl-bookmark-open small{color:var(--muted);font-size:12px}
+.vl-bookmark-delete{flex:none;min-height:36px}
+@media(max-width:600px){.vl-role-reading-actions button{flex-basis:100px}.vl-directory-tabs button{flex:1}.vl-star-kinds button{flex:1}#bookManage .vl-role-options{max-height:160px}.vl-bookmark-row{gap:6px}}
