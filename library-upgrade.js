@@ -597,7 +597,7 @@ render=function(){
    legacyRender();
    if(currentPage==='settings'){
      const oldRestore=$('#restoreFile');if(oldRestore)oldRestore.closest('.panel').querySelectorAll('p').forEach(p=>{if(p.textContent.includes('不支持 ZIP'))p.textContent='完整迁移请选择 ZIP；旧 JSON 仍可兼容导入。'});
-     const panel=document.createElement('section');panel.className='panel';panel.style.marginTop='16px';panel.innerHTML='<h3>完整备份与存储管理</h3><div class="toolbar"><button class="button primary" data-vl="backup">导出完整 ZIP</button><button class="button secondary" data-vl="restore">导入 ZIP / JSON</button><button class="button secondary" data-vl="storage">安全清理</button></div>';
+     const panel=document.createElement('section');panel.className='panel';panel.style.marginTop='16px';panel.innerHTML='<h3>完整备份与存储管理</h3><div class="toolbar"><button class="button primary" data-vl="backup">导出完整 ZIP</button><button class="button secondary" data-vl="restore">导入 ZIP / JSON</button><button class="button secondary" data-vl="storage">安全清理</button><button class="button secondary" data-lock-access>退出登录</button></div>';
      $('#pageContent').append(panel);
    }
  }

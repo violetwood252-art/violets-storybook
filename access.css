@@ -1,0 +1,21 @@
+html[data-vl-access]{background:#f7f3f7}
+html[data-vl-access] body{margin:0;min-height:100vh;background:#f7f3f7}
+.access-gate{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at top,#f5ecfc 0%,transparent 58%),linear-gradient(135deg,#faf7f2,#f5effa);color:#594869}
+.access-card{box-sizing:border-box;width:min(100%,420px);padding:clamp(25px,6vw,44px);background:#fffdfc;border:1px solid #e4dbe8;border-radius:22px;box-shadow:0 20px 70px #806d991a;text-align:center}
+.access-emblem{display:block;width:96px;height:96px;object-fit:cover;border-radius:24px;margin:0 auto 20px;border:1px solid #e7dedb}
+.access-card h1{font-family:Georgia,serif;font-size:clamp(24px,6vw,31px);line-height:1.2;font-weight:500;letter-spacing:-.6px;margin:0}
+.access-subtitle{color:#9785a8;font-family:Georgia,serif;font-style:italic;font-size:13px;margin:10px 0 0}
+.access-rule{display:flex;align-items:center;gap:12px;color:#b7a4cd;margin:22px 0}
+.access-rule:before,.access-rule:after{content:"";height:1px;background:#e0d7e8;flex:1}
+#accessForm{text-align:left;margin:0}
+#accessForm label{display:block;margin:0 0 8px;font-size:13px;color:#65576d;font-weight:600}
+.access-input-row{display:flex;border:1px solid #dcd0e7;min-width:0;border-radius:10px;overflow:hidden;background:#fff}
+#accessPassword{flex:1;min-width:0;border:0!important;border-radius:0!important;background:transparent!important;color:#594869;padding:13px 12px;outline:none;font-size:16px;box-shadow:none!important}
+.access-input-row:focus-within{outline:2px solid #a58cbb;outline-offset:2px}
+#accessToggle{flex-shrink:0;border:0;background:transparent;color:#88759f;font-size:12px;padding:0 12px}
+.access-status{font-size:12px;line-height:1.45;min-height:20px;margin:8px 0;color:#a36775}
+.access-submit{background:#9d86b7;color:#fff;border:0;border-radius:10px;width:100%;display:block;padding:13px;font-size:15px;font-weight:600;text-align:center;margin:2px 0 12px}
+.access-submit:disabled{opacity:.65;cursor:wait}
+.access-note{color:#978a9f;font-size:12px;margin:12px 0}
+.access-signature{font-family:Hurricane,cursive;color:#b9a3cf;font-size:36px;line-height:1.2;margin-top:18px}
+@media(max-width:400px){.access-gate{padding:16px}.access-card{padding:28px 22px}.access-emblem{width:78px;height:78px;margin-bottom:16px}}

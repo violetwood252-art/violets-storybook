@@ -15,7 +15,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check app.js && node --check library-upgrade.js && node --check book-worker.js && node --check backup-zip.js && node tests/core.test.cjs
+      - run: node --check access.js && node --check app.js && node --check library-upgrade.js && node --check book-worker.js && node --check backup-zip.js && node tests/core.test.cjs
       - run: npm install --no-save playwright
       - run: npx playwright install --with-deps chromium
+      - run: node tests/access.test.cjs
       - run: node tests/browser.test.cjs
