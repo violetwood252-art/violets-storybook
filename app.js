@@ -17,8 +17,17 @@ const titles={home:'给故事一个温柔的家',stories:'每一篇故事，都�
 function stateForStorage(source=state){
   // Keep media bytes in IndexedDB, never in localStorage. Also strip stale
   // File references and blob: URLs left by older versions of this app.
+  const assets=Object.assign(Object.create(null),source.coverAssets||{});
+  const refs=new Map(Object.entries(assets).map(([id,value])=>[value,id]));
+  const pack=entry=>{
+    const value=entry.coverUrl||entry.cover||'';
+    if(!/^data:image\/(?:jpeg|png|gif|webp|avif);base64,/i.test(value))return entry;
+    let id=refs.get(value);
+    if(!id){id=uid('cover');assets[id]=value;refs.set(value,id)}
+    return {...entry,cover:'cover-ref:'+id,coverUrl:''};
+  };
   return {
-    ...source,
+    ...source,coverAssets:assets,stories:(source.stories||[]).map(pack),books:(source.books||[]).map(pack),
     tracks:(source.tracks||[]).map(track=>{
       const {file,blobUrl,...metadata}=track;
       return metadata;
@@ -270,6 +279,7 @@ function ensureModalProtectionStyles(){
 function releaseModalProtection(dlg){
   if(!dlg)return;
   ['display','visibility','opacity','pointer-events','isolation'].forEach(prop=>dlg.style.removeProperty(prop));
+  if(dlg.classList.contains('vl-book-open'))dlg.querySelectorAll(':scope > .reader-toolbar,:scope > #readerBody,:scope > .reader-footer').forEach(el=>el.style.removeProperty('display'));
   const properties=['display','position','z-index','pointer-events','visibility','opacity','overflow','transform','clip','clip-path','min-width','min-height','flex-shrink','cursor','touch-action'];
   dlg.querySelectorAll('.modal-head,.modal-actions,form,.modal-head button.icon-btn,form[method="dialog"] button[value="cancel"],.modal-actions button[value="cancel"],#closeReader,#readerDone,#closeSource,button[data-close-dialog],button[data-dialog-close]').forEach(el=>properties.forEach(prop=>el.style.removeProperty(prop)));
 }
@@ -281,6 +291,12 @@ function protectOpenModalControls(dialog){
     /* Critical: remove any stale inline display that would keep a closed dialog visible. */
     setImportant(dlg,'display','block');
     [['pointer-events','auto'],['visibility','visible'],['opacity','1'],['isolation','isolate']].forEach(([prop,value])=>setImportant(dlg,prop,value));
+    // The long-book reader reuses the dialog/player but owns its own controls.
+    // Never force the old番外 toolbar above the new reader.
+    if(dlg.classList.contains('vl-book-open')){
+      dlg.querySelectorAll(':scope > .modal-head,:scope > .reader-toolbar,:scope > #readerBody,:scope > .reader-footer').forEach(el=>setImportant(el,'display','none'));
+      return;
+    }
     const head=dlg.querySelector('.modal-head');
     if(head){[['display','flex'],['position','relative'],['z-index','2147483000'],['pointer-events','auto'],['visibility','visible'],['opacity','1'],['overflow','visible']].forEach(([prop,value])=>setImportant(head,prop,value));}
     const form=dlg.querySelector('form');
@@ -316,7 +332,8 @@ function sortedSeriesStories(seriesId){return state.stories.filter(s=>s.seriesId
 function storyNo(story){const list=sortedSeriesStories(story.seriesId);return Math.max(1,list.findIndex(s=>s.id===story.id)+1)}
 function tagsHTML(tags=[]){return `<div class="tags">${tags.map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>`}
 function safeImageSource(value){
-  const src=String(value||'').trim();
+  let src=String(value||'').trim();
+  if(src.startsWith('cover-ref:'))src=String(state.coverAssets?.[src.slice(10)]||'');
   if(!src)return '';
   if(/^data:image\/(?:jpeg|png|gif|webp|avif);base64,/i.test(src))return src;
   try{const url=new URL(src,document.baseURI);return ['http:','https:'].includes(url.protocol)?src:''}catch{return ''}
@@ -340,12 +357,24 @@ function go(page){currentPage=page;render();window.scrollTo({top:0,behavior:'smo
 function ensureStoryCoverFields(form){
   if(!form||form.querySelector('[data-cover-fields]'))return;
   const box=document.createElement('div');box.dataset.coverFields='1';
-  box.innerHTML='<label>封面图片（可选）<input name="coverFile" type="file" accept="image/*"></label><label>或填写封面图片 URL<input name="coverUrl" type="url" placeholder="https://..."></label><div class="muted">本地图片会压缩后保存在收藏数据中；URL 封面会随番外一起保存。</div>';
+  box.innerHTML='<label>封面图片（可选）<input name="coverFile" type="file" accept="image/*"></label><label>选用已有封面<select name="reuseCover"><option value="">不更换 / 不使用已有封面</option></select></label><label>或填写封面图片 URL<input name="coverUrl" type="url" placeholder="https://..."></label><div class="muted">本地图片压缩后保存；复用封面不会重复保存图片。</div>';
   const anchor=form.querySelector(':scope > .modal-actions');
   if(anchor)form.insertBefore(box,anchor);else form.appendChild(box);
 }
+function fillReusableCovers(form,exclude=''){
+  const select=form.querySelector('[name="reuseCover"]');if(!select)return;
+  select.innerHTML='<option value="">不更换 / 不使用已有封面</option>'+[...(state.stories||[]),...(state.books||[])].filter(s=>s.id!==exclude&&safeImageSource(s.coverUrl||s.cover)).map(s=>`<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('');
+  select.onchange=()=>{if(select.value){form.querySelector('[name="coverUrl"]').value='';form.querySelector('[name="coverFile"]').value=''}};
+  form.querySelector('[name="coverFile"]').onchange=()=>{if(form.querySelector('[name="coverFile"]').files.length)select.value=''};
+  form.querySelector('[name="coverUrl"]').oninput=()=>{if(form.querySelector('[name="coverUrl"]').value)select.value=''};
+}
+function reusableCover(form){
+  const id=form.querySelector('[name="reuseCover"]')?.value;
+  const entry=[...(state.stories||[]),...(state.books||[])].find(s=>s.id===id);
+  return entry?safeImageSource(entry.coverUrl||entry.cover):'';
+}
 function imageFileToDataURL(file,maxSide=1200,quality=.82){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(new Error('读取封面图片失败。'));reader.onload=()=>{const img=new Image();img.onerror=()=>reject(new Error('无法解码这张封面图片。'));img.onload=()=>{const scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight));const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));const ctx=canvas.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);try{resolve(canvas.toDataURL('image/jpeg',quality))}catch(e){reject(new Error('封面图片无法压缩保存，可能是图片格式或尺寸不受支持。'))}};img.src=reader.result};reader.readAsDataURL(file)})}
-function openStory(){selectedFileText='';$('#storyForm').reset();ensureStoryCoverFields($('#storyForm'));$('#storyForm').querySelector('[name="coverUrl"]').value='';$('#storyForm').querySelector('[name="coverFile"]').value='';$('#storySeries').innerHTML='<option value="">未分类</option>'+state.series.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');$('#pastePane').hidden=false;$('#filePane').hidden=true;$$('[data-import-tab]').forEach(b=>b.classList.toggle('active',b.dataset.importTab==='paste'));$('#storyDialog').showModal()}
+function openStory(){selectedFileText='';$('#storyForm').reset();ensureStoryCoverFields($('#storyForm'));fillReusableCovers($('#storyForm'));$('#storyForm').querySelector('[name="coverUrl"]').value='';$('#storyForm').querySelector('[name="coverFile"]').value='';$('#storySeries').innerHTML='<option value="">未分类</option>'+state.series.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');$('#pastePane').hidden=false;$('#filePane').hidden=true;$$('[data-import-tab]').forEach(b=>b.classList.toggle('active',b.dataset.importTab==='paste'));$('#storyDialog').showModal()}
 $$('[data-import-tab]').forEach(b=>b.addEventListener('click',()=>{const file=b.dataset.importTab==='file';$('#pastePane').hidden=file;$('#filePane').hidden=!file;$$('[data-import-tab]').forEach(x=>x.classList.toggle('active',x===b))}));$('#storyFile').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;selectedFileText=await f.text();$('#storyForm').elements.body.value=selectedFileText;toast(`已读取 ${f.name}，保存时保留原始内容。`)});
 $('#storyForm').addEventListener('submit',async e=>{
   e.preventDefault();const f=e.currentTarget;if(!f.reportValidity())return;
@@ -356,6 +385,7 @@ $('#storyForm').addEventListener('submit',async e=>{
   let cover='',coverUrl='';
   try{
     if(coverFile){cover=await imageFileToDataURL(coverFile);coverUrl=''}
+    else if(reusableCover(f)){cover=reusableCover(f);coverUrl=/^https?:\/\//i.test(cover)?cover:''}
     else if(rawCoverUrl){if(!/^https?:\/\//i.test(rawCoverUrl))throw new Error('封面 URL 请以 http:// 或 https:// 开头。');cover=rawCoverUrl;coverUrl=rawCoverUrl}
   }catch(error){toast(error.message||'封面图片处理失败');return}
   const st={id:uid('story'),title,seriesId:String(fd.get('seriesId')||''),characterIds:[],summary:String(fd.get('summary')||'').trim(),tags:String(fd.get('tags')||'').split(/[,，]/).map(s=>s.trim()).filter(Boolean),raw:selectedFileText||body,body,createdAt:Date.now(),updatedAt:Date.now(),readProgress:0,cover,coverUrl,history:[],music:{mode:'fixed',playlistId:'',trackIds:[],loop:'list',disabled:false}};
@@ -407,7 +437,7 @@ function isMarkdownBlockStart(lines,index){
   return false;
 }
 function renderMarkdown(text){
-  const lines=String(text??'').replace(/\r\n?/g,'\n').split('\n');
+  const lines=String(text??'').replace(/\r\n?/g,'\n').replace(/^\uFEFF/,'').replace(/^[\t \u00a0\u3000]{0,3}(#{1,6})[\u00a0\u3000]+/gm,'$1 ').split('\n');
   const out=[];let i=0,paragraph=[];
   const flushParagraph=()=>{if(!paragraph.length)return;const content=paragraph.join('\n').trim();if(content)out.push(`<p>${renderInlineMarkdown(content).replace(/\n/g,'<br>\n')}</p>`);paragraph=[]};
   while(i<lines.length){
@@ -475,10 +505,33 @@ function safeHtml(source){
   return doc.body.innerHTML;
 }
 function bodyHTML(st){
-  const raw=String(st.body??'').replace(/\r\n?/g,'\n');
+  const raw=String(st.body??'').replace(/\r\n?/g,'\n').replace(/^\uFEFF/,'');
   if(!raw.trim())return '';
-  const hasHtml=/<!doctype\s+html|<\s*\/?\s*[a-z][a-z0-9:-]*(?:\s+[^<>]*?)?\s*\/?\s*>/i.test(raw);
+  const hasHtml=/<!--|<!doctype\s+html|<\s*\/?\s*[a-z][a-z0-9:-]*(?:\s+[^<>]*?)?\s*\/?\s*>/i.test(raw);
   if(!hasHtml)return renderMarkdown(raw);
+  // Markdown code examples containing HTML are literal, not live markup.
+  if(/[`~]/.test(raw)){
+    const fragments=[],prefix='VIOLETCODE'+Math.random().toString(36).slice(2)+'TOKEN';
+    const token=html=>{fragments.push(html);return prefix+(fragments.length-1)+'END'};
+    let masked=raw.replace(/^ {0,3}(`{3,}|~{3,})([\w+-]*)[ \t]*\n([\s\S]*?)^ {0,3}\1[ \t]*$/gm,(_,f,lang,code)=>'\n\n'+token('<pre><code'+(lang?' class="language-'+esc(lang)+'"':'')+'>'+esc(code.replace(/\n$/,''))+'</code></pre>')+'\n\n');
+    masked=masked.replace(/`([^`\n]+)`/g,(_,code)=>token('<code>'+esc(code)+'</code>'));
+    if(fragments.length){
+      let html=bodyHTML({body:masked});
+      html=html.replace(new RegExp('<p>('+prefix+'(\\d+)END)</p>','g'),(whole,mark,n)=>fragments[+n].startsWith('<pre>')?fragments[+n]:whole);
+      return html.replace(new RegExp(prefix+'(\\d+)END','g'),(_,n)=>fragments[+n]||'');
+    }
+  }
+
+
+  // For prose containing inline HTML, tokenize tags before Markdown parsing so
+  // a heading, bold span, or paragraph stays a single Markdown block.
+  const inlineOnly=!/<\/?(?:html|body|head|style|script|div|section|article|main|table|ul|ol|li|p|h[1-6]|blockquote|pre|details|form|iframe|br|hr)\b/i.test(raw);
+  if(inlineOnly&&!/^\s{0,3}(?:```|~~~)/m.test(raw)){
+    const clean=raw.replace(/<!--[\s\S]*?-->/g,''),tokens=[];
+    const prefix='VIOLETINLINE'+Math.random().toString(36).slice(2)+'TOKEN';
+    const protectedText=clean.replace(/<\/?[a-z][a-z0-9:-]*(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>/gi,tag=>{tokens.push(tag);return prefix+(tokens.length-1)+'END'});
+    return safeHtml(renderMarkdown(protectedText).replace(new RegExp(prefix+'(\\d+)END','g'),(_,i)=>tokens[+i]||''));
+  }
 
   // First sanitize actual HTML and retain its safe, story-scoped styling. Then
   // render Markdown markers found in text nodes as well, so mixed HTML/Markdown
@@ -500,6 +553,9 @@ function bodyHTML(st){
     const blockContainer=['DIV','SECTION','ARTICLE','MAIN','BODY','BLOCKQUOTE'];
     const hasBlockMarkdown=/^\s{0,3}(?:#{1,6}\s+|>|```|~~~|[-+*]\s+|\d+[.)]\s+|(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})/m.test(value)||/\n\s*\n/.test(value);
     const onlyTextChildren=[...parent.childNodes].every(child=>child.nodeType===Node.TEXT_NODE);
+    if(tag==='P'&&onlyTextChildren&&hasBlockMarkdown){
+      const template=parsed.createElement('template');template.innerHTML=renderMarkdown(value);parent.replaceWith(template.content);continue;
+    }
     if(blockContainer.includes(tag)&&(hasBlockMarkdown||onlyTextChildren)){
       html=renderMarkdown(value);
     }else{
@@ -533,14 +589,14 @@ function ensureNarrowScreenReaderStyles(){
   document.head.appendChild(style);
 }
 function openReader(st){ensureNarrowScreenReaderStyles();readerId=st.id;state.activeStoryId=st.id;$('#readerMeta').textContent=`${seriesName(st.seriesId)} · 第 ${storyNo(st)} 章`;$('#readerTitle').textContent=st.title;const readerBody=$('#readerBody');readerBody.innerHTML=bodyHTML(st);readerBody.scrollTop=0;$('#readProgress').textContent=`阅读进度 ${st.readProgress||0}%`;$('#readerDialog').showModal();enterReaderPlayerLayer();readerBody.onscroll=()=>{const height=Math.max(readerBody.scrollHeight,1);const ratio=Math.min(100,Math.round((readerBody.scrollTop+readerBody.clientHeight)/height*100));const previous=Number(st.readProgress)||0;if(ratio>previous){st.readProgress=ratio;st.updatedAt=Date.now();$('#readProgress').textContent=`阅读进度 ${ratio}%`;clearTimeout(readerProgressTimer);readerProgressTimer=setTimeout(()=>{persist(null);readerProgressTimer=null},400)}};}
-$('#closeReader').onclick=$('#readerDone').onclick=()=>$('#readerDialog').close();$('#markRead').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(st){st.readProgress=100;st.updatedAt=Date.now();persist('已标记读完');$('#readProgress').textContent='阅读进度 100%'}};$('#readerSource').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);$('#sourceText').textContent=st?.raw||'';$('#sourceDialog').showModal()};$('#closeSource').onclick=()=>$('#sourceDialog').close();$('#readerEdit').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(st)openEdit(st)};$('#readerMusic').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(st)openAssociation(st)};
-function openEdit(st){editingId=st.id;const f=$('#editForm');ensureStoryCoverFields(f);if(!f.querySelector('[name="summary"]')){const label=document.createElement('label');label.innerHTML='简介（可选）<textarea name="summary" rows="2"></textarea>';f.insertBefore(label,f.querySelector('[name="body"]')?.closest('label')||f.querySelector('.modal-actions')||null)}f.elements.title.value=st.title;f.elements.body.value=st.body;f.querySelector('[name="summary"]').value=st.summary||'';f.elements.tags.value=(st.tags||[]).join(', ');
+$('#closeReader').onclick=$('#readerDone').onclick=()=>$('#readerDialog').close();$('#markRead').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(st){st.readProgress=100;st.updatedAt=Date.now();persist('已标记读完');$('#readProgress').textContent='阅读进度 100%'}};$('#readerSource').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);$('#sourceTitle').textContent='原始内容';$('#sourceText').hidden=false;$('#originalRendered').hidden=true;$('#sourceText').textContent=st?.raw??st?.body??'';$('#sourceDialog').showModal()};$('#closeSource').onclick=()=>$('#sourceDialog').close();$('#readerEdit').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(st)openEdit(st)};$('#readerMusic').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(st)openAssociation(st)};
+function openEdit(st){editingId=st.id;const f=$('#editForm');ensureStoryCoverFields(f);fillReusableCovers(f,st.id);if(!f.querySelector('[name="summary"]')){const label=document.createElement('label');label.innerHTML='简介（可选）<textarea name="summary" rows="2"></textarea>';f.insertBefore(label,f.querySelector('[name="body"]')?.closest('label')||f.querySelector('.modal-actions')||null)}f.elements.title.value=st.title;f.elements.body.value=st.body;f.querySelector('[name="summary"]').value=st.summary||'';f.elements.tags.value=(st.tags||[]).join(', ');
   // Each story owns its own characterIds. Always overwrite the reused edit field
   // with this story's actual characters, including clearing it when there are none.
   const characterInput=f.querySelector('[name="characters"]');
   if(characterInput)characterInput.value=(Array.isArray(st.characterIds)?st.characterIds:[])
     .map(id=>state.characters.find(c=>c.id===id)?.name||'').filter(Boolean).join('，');
-  f.querySelector('[name="coverFile"]').value='';const existingCover=String(st.coverUrl||st.cover||'');f.querySelector('[name="coverUrl"]').value=/^https?:\/\//i.test(existingCover)?existingCover:'';f.elements.mode.value='text';f.elements.seriesId.innerHTML='<option value="">未分类</option>'+state.series.map(s=>`<option value="${s.id}" ${s.id===st.seriesId?'selected':''}>${esc(s.name)}</option>`).join('');$('#editDialog').showModal()}
+  f.querySelector('[name="coverFile"]').value='';const existingCover=String(st.coverUrl||st.cover||'');f.querySelector('[name="coverUrl"]').value=/^https?:\/\//i.test(existingCover)?existingCover:'';f.elements.mode.value='text';f.elements.themeId.innerHTML='<option value="">继承系列 / 全局主题</option>'+state.themes.map(t=>`<option value="${esc(t.id)}" ${t.id===st.themeId?'selected':''}>${esc(t.name)}</option>`).join('');f.elements.seriesId.innerHTML='<option value="">未分类</option>'+state.series.map(s=>`<option value="${s.id}" ${s.id===st.seriesId?'selected':''}>${esc(s.name)}</option>`).join('');$('#editDialog').showModal()}
 $('#editForm').elements.body.addEventListener('input',()=>{if(editingId){try{localStorage.setItem(KEY+'-draft-'+editingId,$('#editForm').elements.body.value)}catch{}}});
 $('#saveEdit').addEventListener('click',async e=>{
   e.preventDefault();const st=state.stories.find(s=>s.id===editingId);if(!st)return;
@@ -551,6 +607,7 @@ $('#saveEdit').addEventListener('click',async e=>{
   let nextCover=st.coverUrl||st.cover||'',nextCoverUrl=/^https?:\/\//i.test(nextCover)?nextCover:'';
   try{
     if(coverFile){nextCover=await imageFileToDataURL(coverFile);nextCoverUrl=''}
+    else if(reusableCover(f)){nextCover=reusableCover(f);nextCoverUrl=/^https?:\/\//i.test(nextCover)?nextCover:''}
     else if(coverUrlInput){if(!/^https?:\/\//i.test(coverUrlInput))throw new Error('封面 URL 请以 http:// 或 https:// 开头。');nextCover=coverUrlInput;nextCoverUrl=coverUrlInput}
   }catch(error){toast(error.message||'封面图片处理失败');return}
   // Resolve names to stable character IDs before persisting this particular story.
@@ -571,7 +628,7 @@ $('#saveEdit').addEventListener('click',async e=>{
     st.characterIds=ids;
   }
   st.history=[...(st.history||[]),{title:st.title,body:st.body,updatedAt:st.updatedAt}].slice(-1);
-  st.title=title;st.body=f.elements.body.value;st.raw=st.body;st.summary=f.querySelector('[name="summary"]')?.value.trim()||'';st.tags=String(f.elements.tags.value||'').split(/[,，]/).map(tag=>tag.trim()).filter(Boolean);st.seriesId=f.elements.seriesId.value;st.cover=nextCover;st.coverUrl=nextCoverUrl;st.updatedAt=Date.now();
+  st.title=title;st.body=f.elements.body.value;st.raw=previous.raw??previous.body;st.summary=f.querySelector('[name="summary"]')?.value.trim()||'';st.tags=String(f.elements.tags.value||'').split(/[,，]/).map(tag=>tag.trim()).filter(Boolean);st.seriesId=f.elements.seriesId.value;st.themeId=f.elements.themeId.value||'';st.cover=nextCover;st.coverUrl=nextCoverUrl;st.updatedAt=Date.now();
   if(!persist(null)){state.stories[index]=previous;state.characters=previousCharacters;return}
   try{localStorage.removeItem(KEY+'-draft-'+editingId)}catch{}
   toast('修改已保存；上一版本已备份');$('#editDialog').close();render();if($('#readerDialog').open)openReader(st);
@@ -1275,13 +1332,13 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
     const replacement=raw.replaceString??raw.replacement??raw.replace??'';
     if(typeof replacement!=='string'||replacement.length>400000)throw new Error('第 '+(index+1)+' 条替换模板格式错误或过长。');
     compileRegex1105(input,raw.flags||'');
-    const scope=raw.scope==='selected'?'selected':raw.scope==='all'?'all':Array.isArray(raw.storyIds)?'selected':'all';
+    const scope=['selected','all','books','global','all-books'].includes(raw.scope)?raw.scope:Array.isArray(raw.storyIds)?'selected':'all';
     const storyIds=Array.isArray(raw.storyIds)?raw.storyIds.filter(id=>typeof id==='string'):[];
     return {
       id:uid('rx'),name:String(raw.scriptName??raw.regexName??raw.name??`美化正则 ${index+1}`).trim().slice(0,120)||`美化正则 ${index+1}`,
       findRegex:input,flags:typeof raw.flags==='string'?raw.flags:'',replaceString:replacement,
       enabled:raw.enabled!==false&&raw.disabled!==true,
-      scope,storyIds:scope==='selected'?storyIds:[]
+      scope,storyIds:['selected','books'].includes(scope)?storyIds:[]
     };
   }
   function extractRules1105(data){
@@ -1297,7 +1354,7 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
     toast(success);render();return true;
   }
   function ruleApplies1105(rule,storyId){
-    return rule.enabled!==false && (rule.scope!=='selected'||(Array.isArray(rule.storyIds)&&rule.storyIds.includes(storyId)));
+    return rule.enabled!==false && !['books','all-books'].includes(rule.scope) && (rule.scope!=='selected'||(Array.isArray(rule.storyIds)&&rule.storyIds.includes(storyId)));
   }
   function templateReplacement1105(template,match,captures,groups){
     return String(template).replace(/\$\$|\$&|\$0|\$(\d{1,2})|\$<([^>]+)>|\{\{\s*(match|\d+)\s*\}\}/gi,(token,n,g,curly)=>{
@@ -1702,7 +1759,7 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
       <p>追加式阅读美化：不会覆盖原稿，也不会替换现有 HTML、Markdown 或 CSS 渲染。可为全部番外或指定番外设置独立规则。</p>
       <div class="violet-regex-toolbar"><button class="button secondary" data-action="violet-regex-import">导入正则 JSON</button><button class="button secondary" data-action="violet-regex-new">＋ 新建正则</button><button class="button secondary" data-action="violet-regex-export">导出正则 JSON</button><button class="button secondary" data-action="violet-regex-preview">预览效果</button></div>
       <input id="violetRegexImportFile" type="file" accept=".json,application/json" hidden>
-      ${rules.length?rules.map(r=>`<div class="violet-regex-rule"><div class="violet-regex-rule-info"><strong>${esc(r.name)}</strong><br><small>${r.scope==='selected'?`指定番外 · ${(r.storyIds||[]).length} 篇`:'全部番外'} · ${r.enabled===false?'已停用':'已启用'}</small></div><div class="violet-regex-actions"><button data-action="violet-regex-toggle" data-id="${esc(r.id)}">${r.enabled===false?'启用':'停用'}</button><button data-action="violet-regex-edit" data-id="${esc(r.id)}">编辑</button><button data-action="violet-regex-delete" data-id="${esc(r.id)}">删除</button></div></div>`).join(''):'<p class="muted">还没有美化规则。可以导入已有正则 JSON，或者新建一条。</p>'}
+      ${rules.length?rules.map(r=>`<div class="violet-regex-rule"><div class="violet-regex-rule-info"><strong>${esc(r.name)}</strong><br><small>${r.scope==='selected'?`指定番外 · ${(r.storyIds||[]).length} 篇`:r.scope==='books'?`指定藏书 · ${(r.storyIds||[]).length} 本`:r.scope==='all-books'?'全部藏书':r.scope==='global'?'全局':'全部番外'} · ${r.enabled===false?'已停用':'已启用'}</small></div><div class="violet-regex-actions"><button data-action="violet-regex-toggle" data-id="${esc(r.id)}">${r.enabled===false?'启用':'停用'}</button><button data-action="violet-regex-edit" data-id="${esc(r.id)}">编辑</button><button data-action="violet-regex-delete" data-id="${esc(r.id)}">删除</button></div></div>`).join(''):'<p class="muted">还没有美化规则。可以导入已有正则 JSON，或者新建一条。</p>'}
       <p class="muted">支持 $1、$2、$3、$&、{{match}}。普通规则匹配阅读后文本；大型 HTML/CSS 模板从原始番外匹配，独立渲染。复杂 HTML/CSS/JavaScript 模板在独立隔离窗口内运行；支持基本本地互动记录与 /send 模拟，不连接 AI。每条规则可以停用、编辑或删除。</p>`;
     parent.appendChild(panel);
     bindActionButtons(panel);
@@ -1721,19 +1778,20 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
         <label>匹配正则（支持 /表达式/g 或单独表达式）<textarea name="findRegex" rows="3" required spellcheck="false">${esc(r?.findRegex||'')}</textarea></label>
         <label>flags（可选，例如 gi）<input name="regexFlags" value="${esc(r?.flags||'')}"></label>
         <label>替换内容（HTML / $1 捕获组）<textarea name="replaceString" rows="6" spellcheck="false">${esc(r?.replaceString||'')}</textarea></label>
-        <label>应用范围<select name="ruleScope"><option value="all" ${r?.scope!=='selected'?'selected':''}>全部番外</option><option value="selected" ${r?.scope==='selected'?'selected':''}>仅指定番外</option></select></label>
+        <label>应用范围<select name="ruleScope"><option value="all" ${!r||r.scope==='all'?'selected':''}>全部番外</option><option value="selected" ${r?.scope==='selected'?'selected':''}>仅指定番外</option><option value="books" ${r?.scope==='books'?'selected':''}>仅指定藏书</option><option value="all-books" ${r?.scope==='all-books'?'selected':''}>全部藏书</option><option value="global" ${r?.scope==='global'?'selected':''}>全局（番外和藏书）</option></select></label>
         <div class="violet-story-options" id="violetRuleStoryOptions">${(state.stories||[]).map(st=>`<label><input type="checkbox" name="storyId" value="${esc(st.id)}" ${selected.has(st.id)?'checked':''}>${esc(st.title)}</label>`).join('')||'暂无番外'}</div>
+        <div class="violet-story-options" id="violetRuleBookOptions">${(state.books||[]).map(b=>`<label><input type="checkbox" name="bookId" value="${esc(b.id)}" ${selected.has(b.id)?'checked':''}>${esc(b.title)}</label>`).join('')||'暂无藏书'}</div>
         <label><input name="ruleEnabled" type="checkbox" ${r?.enabled===false?'':'checked'}> 启用此规则</label>
         <div class="violet-extra-actions"><button type="button" data-violet-cancel>取消</button><button type="button" id="violetTestCurrentRegex">预览正则</button><button class="button primary" type="submit">保存规则</button></div>
       </form>`);
     const form=dlg.querySelector('form');
-    const showScope=()=>{dlg.querySelector('#violetRuleStoryOptions').hidden=form.elements.ruleScope.value!=='selected'};
+    const showScope=()=>{dlg.querySelector('#violetRuleStoryOptions').hidden=form.elements.ruleScope.value!=='selected';dlg.querySelector('#violetRuleBookOptions').hidden=form.elements.ruleScope.value!=='books'};
     form.elements.ruleScope.addEventListener('change',showScope);showScope();
-    const readDraft=()=>normalizeRule1105({name:form.elements.ruleName.value,findRegex:form.elements.findRegex.value,flags:form.elements.regexFlags.value,replaceString:form.elements.replaceString.value,scope:form.elements.ruleScope.value,storyIds:[...form.querySelectorAll('[name="storyId"]:checked')].map(x=>x.value),enabled:form.elements.ruleEnabled.checked});
+    const readDraft=()=>normalizeRule1105({name:form.elements.ruleName.value,findRegex:form.elements.findRegex.value,flags:form.elements.regexFlags.value,replaceString:form.elements.replaceString.value,scope:form.elements.ruleScope.value,storyIds:[...form.querySelectorAll(form.elements.ruleScope.value==='books'?'[name="bookId"]:checked':'[name="storyId"]:checked')].map(x=>x.value),enabled:form.elements.ruleEnabled.checked});
     dlg.querySelector('#violetTestCurrentRegex').addEventListener('click',()=>{
       try{
         const draft=readDraft();
-        if(draft.scope==='selected'&&!draft.storyIds.length){toast('请至少选择一篇番外');return}
+        if(['selected','books'].includes(draft.scope)&&!draft.storyIds.length){toast('请至少选择一项应用对象');return}
         openRegexPreview1105([draft]);
       }catch(error){toast(error.message)}
     });
@@ -1741,7 +1799,7 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
       e.preventDefault();
       try{
         const draft=readDraft();
-        if(draft.scope==='selected'&&!draft.storyIds.length){toast('请至少选择一篇番外');return}
+        if(['selected','books'].includes(draft.scope)&&!draft.storyIds.length){toast('请至少选择一项应用对象');return}
         draft.id=r?.id||draft.id;
         const rules=ensureRules1105();
         const updated=r?rules.map(x=>x.id===r.id?draft:x):[...rules,draft];
@@ -1763,18 +1821,26 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
     finally{input.value=''}
   }
   function openRegexPreview1105(customRules){
-    if(!(state.stories||[]).length){toast('请先收藏一篇番外');return}
+    if(!(state.stories||[]).length&&!(state.books||[]).length){toast('请先收藏一篇番外或藏书');return}
     const st=state.stories.find(s=>s.id===state.activeStoryId)||state.stories[0];
     const dlg=showDialog1105('violetRegexPreviewDialog',`
-      <h3>正则美化预览</h3><label>预览番外<select id="violetPreviewStory">${state.stories.map(s=>`<option value="${esc(s.id)}" ${s.id===st.id?'selected':''}>${esc(s.title)}</option>`).join('')}</select></label>
+      <h3>正则美化预览</h3><label>预览对象<select id="violetPreviewStory">${state.stories.map(s=>`<option value="${esc(s.id)}" ${s.id===st?.id?'selected':''}>${esc(s.title)}</option>`).join('')}${(state.books||[]).map(b=>`<option value="${esc(b.id)}">藏书 · ${esc(b.title)}（第 1 章）</option>`).join('')}</select></label>
       <p id="violetPreviewCount" class="muted"></p>
       <div class="violet-preview-area reader-body" id="violetRegexPreviewBody"></div>
       <p class="muted">仅在预览窗口展示，不修改原稿；交互预览不写入本地记录。大型模板可跨行匹配原始番外；交互在隔离窗口内预览，不写入本地记录，也不会连接 AI。</p>
       <div class="violet-extra-actions"><button type="button" data-violet-cancel>关闭</button></div>`);
     const select=dlg.querySelector('#violetPreviewStory'),body=dlg.querySelector('#violetRegexPreviewBody');
     const doPreview=()=>{
-      const story=state.stories.find(s=>s.id===select.value);if(!story)return;
+      const story=state.stories.find(s=>s.id===select.value);
       const rules=customRules||ensureRules1105();
+      if(!story){
+        const key=select.value;body.textContent='正在预览藏书…';
+        if(window.violetBookPreview)window.violetBookPreview(key,rules).then(result=>{
+          if(!dlg.open||select.value!==key)return;body.innerHTML=result.html;replaceRichMarkers1105(body,result.widgets,true);
+          dlg.querySelector('#violetPreviewCount').textContent='藏书第 1 章 · 预览不写入互动记录'+(result.failed?' · 部分规则未完成':'');
+        }).catch(error=>{if(dlg.open&&select.value===key)body.textContent=error.message});
+        return;
+      }
       const rich=extractRichReplacements1105(story,rules);
       body.innerHTML=bodyHTML({...story,body:rich.source});
       replaceRichMarkers1105(body,rich.widgets,true);
@@ -1975,6 +2041,10 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
       try{localStorage.removeItem(RICH_STORE_KEY_1105)}
       catch(error){console.warn('独立美化互动记录清理失败：',error);toast('收藏已清空，但美化互动记录清理失败，请检查浏览器存储。')}
     }
+  };
+  window.violetBookRendering={
+    compile:compileRegex1105, replacement:templateReplacement1105, isRich:richRule1105,
+    mount:replaceRichMarkers1105
   };
   // The original startup has already run above; refresh once so added controls show.
   render();
