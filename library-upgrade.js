@@ -299,7 +299,7 @@ function bookUI(){
   const el=document.createElement('section');el.id='vlReader';
   el.innerHTML=`<header class="vl-reader-head"><span id="vlBookTitle"></span><button class="pill" data-vl="tools" aria-label="阅读工具">☰</button></header><div id="vlViewport"><article id="vlBody" class="reader-body story-body"></article><div id="vlCurl" hidden></div></div><footer class="vl-reader-foot"><span id="vlProgress"></span><span id="vlPercent"></span></footer><div id="vlTools" hidden><div class="vl-toolrow"><button data-vl="close-reader">返回</button><button data-vl="toc">目录</button><button data-vl="prev-ch">上一章</button><button data-vl="next-ch">下一章</button><button data-vl="prefs">排版</button><button data-vl="star">摘星</button><button data-vl="more">更多</button></div><input id="vlJump" type="range" min="0" max="0" value="0" aria-label="本章阅读进度"></div>`;
   dialog.append(el);const vp=el.querySelector('#vlViewport');
-  vp.addEventListener('pointerdown',pointerDown);vp.addEventListener('pointermove',pointerMove);vp.addEventListener('pointerup',pointerUp);vp.addEventListener('pointercancel',cancelGesture);vp.addEventListener('lostpointercapture',e=>{if(pointer?.id===e.pointerId)cancelGesture()});
+  vp.addEventListener('pointerdown',pointerDown);vp.addEventListener('pointermove',pointerMove);vp.addEventListener('pointerup',pointerUp);vp.addEventListener('pointercancel',cancelGesture);vp.addEventListener('lostpointercapture',e=>{if(e.target===vp&&pointer?.id===e.pointerId)cancelGesture()});
   vp.addEventListener('click',e=>{
     if(!session||session.turning||session.suppressClick)return;
     if(interactiveReaderTarget(e.target)||getSelection()?.toString())return;
@@ -470,7 +470,7 @@ function pointerDown(e){
 }
 function pointerMove(e){
  if(!pointer||pointer.id!==e.pointerId||!session)return;
- const p=pointer,dx=e.clientX-p.x,dy=e.clientY-p.y,absX=Math.abs(dx);
+ const p=pointer,dx=e.clientX-p.x,dy=e.clientY-p.y,absX=Math.abs(dx);p.lastX=e.clientX;
  if(!p.moved){
    // Horizontal intent from anywhere. A long press or vertical movement belongs to native selection/scroll.
    if(getSelection()?.toString()||p.type!=='mouse'&&performance.now()-p.start>380||Math.abs(dy)>14&&Math.abs(dy)>absX){pointer=null;return}
@@ -484,7 +484,7 @@ function pointerUp(e){
  if(!pointer||pointer.id!==e.pointerId)return;
  const p=pointer;pointer=null;$('#vlViewport').classList.remove('vl-gesture-active');if(!p.moved)return;
  if(session){session.suppressClick=true;setTimeout(()=>{if(session)session.suppressClick=false},250)}
- const dx=(p.x-e.clientX)*p.dir,w=$('#vlViewport').clientWidth,elapsed=Math.max(1,performance.now()-p.start);
+ const dx=(p.x-(p.lastX??e.clientX))*p.dir,w=$('#vlViewport').clientWidth,elapsed=Math.max(1,performance.now()-p.start);
  const threshold=Math.min(85,Math.max(40,w*.095)),commit=dx>=threshold||dx>=26&&dx/elapsed>.42;
  if(drag)endCurl(commit);else if(commit)turn(p.dir);
 }
