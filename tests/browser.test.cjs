@@ -31,7 +31,7 @@ async function musicRegression(browser,url,viewport){
   await p.evaluate(()=>{audio.currentTime=audio.duration-.15});
   await p.waitForFunction(()=>!audio.paused&&audio.currentTime<.9&&audio.currentTime>.05);
   check('单曲循环真实跨越音轨结尾');
-  await p.reload();assert.equal(await p.evaluate(()=>audio.getAttribute('src')),null);
+  await p.reload();await p.locator('#accessGate').waitFor({state:'hidden'});assert.equal(await p.evaluate(()=>audio.getAttribute('src')),null);
   await context.setOffline(true);
   await p.locator('#playerFab').tap();await toggle.tap();await playing(id);assert.equal(await p.evaluate(()=>audio.loop),true);
   assert.equal(await p.evaluate(()=>audio.getAttribute('src').startsWith('blob:')),true);
