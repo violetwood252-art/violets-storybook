@@ -7,8 +7,8 @@ const accessVerifier=fs.readFileSync(path.join(root,'access.js'),'utf8').match(/
 async function rememberTestDevice(context){await context.addInitScript(value=>{if(window===window.top)localStorage.setItem('violet-storybook-gate-v1',value)},'unlocked:'+accessVerifier.slice(0,24))}
 
 
-async function musicRegression(browser,url){
- const context=await browser.newContext({viewport:{width:390,height:780},hasTouch:true,serviceWorkers:'block'});
+async function musicRegression(browser,url,viewport){
+ const context=await browser.newContext({viewport,hasTouch:true,serviceWorkers:'block'});
  try{
   await rememberTestDevice(context);const p=await context.newPage(),errors=[];
   p.on('pageerror',e=>errors.push(String(e)));
@@ -23,7 +23,8 @@ async function musicRegression(browser,url){
   await p.goto(url);await open();await title.fill('播放回归测试');await choose('本地曲.mp3');await save();
   const id=await p.evaluate(()=>state.tracks[0].id);
   await p.locator('#playerFab').tap();await toggle.tap();await playing(id);
-  check('390px 手机初次悬浮播放真实 MP3 解码与时间推进');
+  assert.equal(await toggle.textContent(),'Ⅱ');assert.match(await player.locator('.muted').innerText(),/正在播放/);
+  check(viewport.width+'px 触屏首次悬浮播放真实 MP3 解码与时间推进');
   await player.locator('[data-player=repeat]').tap();
   if(!await p.evaluate(()=>audio.loop))await player.locator('[data-player=repeat]').tap();
   assert.equal(await p.evaluate(()=>audio.loop),true);
@@ -33,11 +34,11 @@ async function musicRegression(browser,url){
   await p.reload();assert.equal(await p.evaluate(()=>audio.getAttribute('src')),null);
   await p.locator('#playerFab').tap();await toggle.tap();await playing(id);assert.equal(await p.evaluate(()=>audio.loop),true);
   check('刷新后已有曲目不依赖下一首，首次点击即播放');
-  await toggle.tap();await p.waitForFunction(()=>audio.paused);const pausedAt=await p.evaluate(()=>audio.currentTime);
+  await toggle.tap();await p.waitForFunction(()=>audio.paused);assert.equal(await toggle.textContent(),'▶');const pausedAt=await p.evaluate(()=>audio.currentTime);
   await p.waitForTimeout(180);assert(Math.abs(await p.evaluate(()=>audio.currentTime)-pausedAt)<.05);
   await toggle.tap();await p.waitForFunction(t=>!audio.paused&&audio.currentTime>t+.08,pausedAt);
   check('暂停及原位置继续播放');
-  await player.locator('[data-player=next]').tap();await playing(id);assert.equal(await p.evaluate(()=>audio.loop),true);
+  await p.evaluate(()=>{audio.currentTime=1.5});await player.locator('[data-player=next]').tap();await playing(id);assert.equal(await p.evaluate(()=>audio.loop),true);assert(await p.evaluate(()=>audio.currentTime<1));
   check('只有一首歌时下一首及单曲循环仍可用');
   await player.locator('[data-player=close]').tap();await open();
   assert.equal(await title.inputValue(),'');await choose('雨夜.钢琴.MP3');assert.equal(await title.inputValue(),'雨夜.钢琴');
@@ -53,6 +54,15 @@ async function musicRegression(browser,url){
   check('网络直链正常播放，切换来源不携带自动填入的旧歌名');
   await player.locator('[data-player=track]').selectOption(id);await playing(id);
   check('播放器选曲切回本地 MP3 正常');
+  await player.locator('[data-player=playlist]').selectOption('pl-rain');
+  assert.equal(await p.evaluate(()=>audio.paused),true);assert.equal(await toggle.isDisabled(),true);
+  await player.locator('[data-player=playlist]').selectOption('');await playing(id);
+  check('空歌单停止，回到有歌的列表可以重新播放');
+  await player.locator('[data-player=close]').tap();await open();
+  await choose('第四首.mp3');assert.equal(await title.inputValue(),'第四首');await save();
+  assert.equal(await p.evaluate(()=>state.tracks.at(-1).title),'第四首');
+  assert.equal(await p.evaluate(()=>state.tracks.at(-1).audioStored),true);
+  check('切换来源后可连续添加并保存自动命名的本地音频');
   assert.deepEqual(errors,[]);
  }finally{await context.close()}
 }
@@ -62,7 +72,8 @@ async function musicRegression(browser,url){
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});let ctx=await browser.newContext({viewport:{width:720,height:1000},hasTouch:true,acceptDownloads:true,serviceWorkers:'block'});await rememberTestDevice(ctx);let page=await ctx.newPage();const errors=[];
  page.on('pageerror',e=>{errors.push(String(e));console.error('PAGE',e)});page.on('dialog',d=>d.accept());await page.route('https://fontsapi.zeoseven.com/**',r=>r.abort());await page.goto(url);
  try{
-  await musicRegression(browser,url);
+  await musicRegression(browser,url,{width:390,height:780});
+  await musicRegression(browser,url,{width:720,height:1000});
   await page.locator('[data-page=stories]').click();assert(await page.locator('.story-card').count()>0);check('旧番外首页可用');
   const html=await page.evaluate(body=>bodyHTML({body}),'### 测试标题\n\n段落 <span style="color: #C88A78; font-style: italic">美化</span>\n\n<!-- 不展示 -->');
   assert.match(html,/<h3>测试标题<\/h3>/);assert.match(html,/<span[^>]*>/);assert(!html.includes('不展示'));check('Markdown + span + 隐藏注释');
