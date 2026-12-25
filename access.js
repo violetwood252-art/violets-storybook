@@ -45,6 +45,9 @@
     if(unlocked)return;
     unlocked=true;loading=true;submit.disabled=true;status.textContent='正在打开收藏馆…';
     try{
+      await appendScript('collection-storage.js');
+      status.textContent='正在检查本地收藏存储，请勿关闭页面…';
+      window.violetInitialCollection=await VioletCollection.load();
       for(const src of ['app.js','backup-zip.js','library-upgrade.js'])await appendScript(src);
       document.documentElement.removeAttribute('data-vl-access');
       gate.hidden=true;

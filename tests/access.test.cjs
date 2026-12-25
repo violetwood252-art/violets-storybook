@@ -27,8 +27,8 @@ const server=http.createServer((req,res)=>{const p=new URL(req.url,'http://local
    assert.equal(await page.locator('#accessGate').isVisible(),false);assert.equal(appRequests,1);
    assert.equal(await page.evaluate(()=>localStorage.getItem('violet-storybook-gate-v1')),'unlocked:'+hash.slice(0,24));console.log('PASS 正确密码、显示隐藏及记住设备');
    await page.evaluate(()=>{state.settings.signature='gate-test-retained';persist(null)});
-   const data=await page.evaluate(()=>localStorage.getItem('violets-storybook-v1'));
-   await page.reload();await page.locator('#pageContent .hero').waitFor({state:'visible'});assert.equal(await page.locator('#accessGate').isVisible(),false);console.log('PASS 刷新后自动进入');
+   const contentBefore=await page.evaluate(()=>JSON.stringify(stateForStorage()));
+   await page.reload();await page.locator('#pageContent .hero').waitFor({state:'visible'});assert.equal(await page.locator('#accessGate').isVisible(),false);assert.equal(await page.evaluate(()=>JSON.stringify(stateForStorage())),contentBefore);const data=await page.evaluate(()=>localStorage.getItem('violets-storybook-v1'));console.log('PASS 刷新后自动进入');
    const other=await ctx.newPage();await other.route('https://fontsapi.zeoseven.com/**',r=>r.abort());await other.goto(url);await other.locator('#pageContent .hero').waitFor({state:'visible'});
    await page.locator('[data-page=settings]').click();await page.locator('[data-lock-access]').click();await page.locator('#accessPassword').waitFor({state:'visible'});
    await other.locator('#accessPassword').waitFor({state:'visible'});

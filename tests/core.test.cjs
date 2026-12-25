@@ -2,7 +2,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 let cases=0;
 function ok(name){console.log('PASS',name);cases++}
 (async()=>{
- const ctx={window:{},Blob,TextEncoder,TextDecoder,DataView,ArrayBuffer,Uint8Array,Uint32Array,Map,Set,DecompressionStream};
+ const ctx={window:{},Blob,TextEncoder,TextDecoder,DataView,ArrayBuffer,Uint8Array,Uint32Array,Map,Set,DecompressionStream,setTimeout};
  vm.createContext(ctx);vm.runInContext(fs.readFileSync('backup-zip.js','utf8'),ctx);
  const z=ctx.window.VioletZip;
  const payload='中文 Markdown ### **内容**\n'+('🌙'.repeat(10000));
@@ -10,13 +10,16 @@ function ok(name){console.log('PASS',name);cases++}
  const parsed=await z.read(zip);assert.equal(await (await parsed.get('state.json')).text(),payload);assert.deepEqual([...new Uint8Array(await (await parsed.get('audio/test.bin')).arrayBuffer())],[1,2,3,4]);ok('ZIP 中文和二进制往返');
  const corrupt=new Uint8Array(await zip.arrayBuffer());corrupt[42]^=255;const damaged=await z.read(new Blob([corrupt]));await assert.rejects(()=>damaged.get('state.json'),/校验/);ok('ZIP CRC 拒绝损坏数据');
  await assert.rejects(()=>z.write([['../bad','x']]),/路径/);await assert.rejects(()=>z.write([['a','x'],['a','y']]),/路径/);ok('ZIP 路径和重复条目拒绝');
+ assert.equal(z.limit,2*1024**3);const one=new Blob([new Uint8Array(1024*1024).fill(77)]);
+ const oversized=new Blob(Array(2049).fill(one));await assert.rejects(()=>z.write([['oversized',oversized]]),/2 GB/);await assert.rejects(()=>z.read(oversized),/2 GB/);ok('ZIP 2 GiB 边界提前拒绝');
+ const large=new Blob(Array(2047).fill(one)),largeZip=await z.write([['large.bin',large]]),largeRead=await z.read(largeZip),largeBack=await largeRead.get('large.bin');assert.equal(largeBack.size,large.size);assert.equal(new Uint8Array(await largeBack.slice(-1).arrayBuffer())[0],77);ok('真实 2047 MiB ZIP 分块 CRC 往返、接近 2 GiB 上限');
  const app=fs.readFileSync('library-upgrade.js','utf8'),test={console,window:{},KEY:'k',ACTIVE_THEME_KEY:'a',PLAYER_DOCK_KEY:'p',state:{books:[],stars:[]},$:()=>({}),TextEncoder,TextDecoderStream,Blob,File,Map,Set,Date,Math,JSON,structuredClone,uid:()=> 'book-'+Math.random(),persist:()=>true,askForPersistentStorage:async()=>{},toast:()=>{},setTimeout,clearTimeout,records:[],deleted:[]};
  vm.createContext(test);
  vm.runInContext(app.slice(0,app.indexOf('function bookUI()'))+`
  writeChapters=async rows=>records.push(...rows);eraseBook=async id=>{deleted.push(id);for(let i=records.length-1;i>=0;i--)if(records[i].bookId===id)records.splice(i,1)};
- globalThis.api={stripThinking,stripTaggedBlocks,normalizeCleanTags,cleanSourceMessage,cleanMessage,chapterDisplay,chapterRow,importBook,readingText};})();
+ globalThis.api={MAX_IMPORT,MAX_LINE,stripThinking,stripTaggedBlocks,normalizeCleanTags,cleanSourceMessage,cleanMessage,chapterDisplay,chapterRow,importBook,readingText};})();
  `,test);
- const {stripThinking,stripTaggedBlocks,normalizeCleanTags,cleanSourceMessage,cleanMessage,chapterDisplay,importBook,readingText}=test.api;
+ const {MAX_IMPORT,MAX_LINE,stripThinking,stripTaggedBlocks,normalizeCleanTags,cleanSourceMessage,cleanMessage,chapterDisplay,importBook,readingText}=test.api;
  assert.equal(stripThinking('a<thinking>secret<THINK>nested</THINK></thinking>b'),'ab');
  assert.equal(stripThinking('a<thinking>未闭合正文'),'a<thinking>未闭合正文');
  assert.equal(stripThinking('```html\n<think>文字</think>\n```\n正文'),'```html\n<think>文字</think>\n```\n正文');ok('thinking 嵌套、未闭合和围栏保护');
@@ -33,6 +36,9 @@ function ok(name){console.log('PASS',name);cases++}
  const t0=performance.now();const book=await importBook(new File([rows.join('\n')],'long.jsonl'),{title:'5000章',thinking:'remove',cleanTags:['details','memory'],showUser:false});
  assert.equal(book.chapterCount,5000);assert.equal(test.records.length,5000);assert.equal(test.records[4999].before[0].mes,'U 5000');assert(!test.records[4999].message.mes.includes('thinking'));assert(!test.records[4999].message.mes.includes('details'));assert(!test.records[4999].message.mes.includes('memory'));assert.deepEqual(Array.from(book.cleanTags),['details','memory']);ok('5000 Char + 5000 U 楼层流式分章 '+Math.round(performance.now()-t0)+'ms（模拟存储）');
  const n=test.records.length;await assert.rejects(()=>importBook(new File([rows.slice(0,110).join('\n')+'\nINVALID'],'broken.jsonl'),{title:'损坏',thinking:'remove',showUser:false}),/格式错误/);assert.equal(test.records.length,n);assert.equal(test.state.books.length,1);ok('坏 JSONL 中途回滚');
+ assert.equal(MAX_IMPORT,1024**3);assert.equal(MAX_LINE,8*1024*1024);await assert.rejects(()=>importBook({name:'too-large.jsonl',size:MAX_IMPORT+1},{thinking:'hide'}),/1 GB/);ok('JSONL 1 GiB 与单行上限');
+ const largeLine=JSON.stringify({name:'C',mes:'<thinking>'+('x'.repeat(1024*1024-128))+'</thinking>正文'})+'\n',part=new Blob([largeLine]),bigFile=new File(Array(1024).fill(part),'1gb.jsonl');assert(bigFile.size>256*1024**2);
+ const largeBook=await importBook(bigFile,{title:'接近 1 GiB',thinking:'remove',showUser:false});assert.equal(largeBook.chapterCount,1024);assert.equal(test.records.at(-1).message.mes,'正文');ok('真实接近 1 GiB JSONL 流式导入（模拟数据库）');
  const workerCode=fs.readFileSync('book-worker.js','utf8');let output;
  const wc={self:{postMessage:v=>output=v}};vm.createContext(wc);vm.runInContext(workerCode,wc);
  const rules=[{id:'r',name:'状态栏',findRegex:'/<时间栏>(.*?)<\\/时间栏>/gs',replaceString:'<div>$1</div>'}];
