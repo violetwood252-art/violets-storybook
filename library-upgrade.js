@@ -16,7 +16,7 @@ const basePersist=persist;
 persist=function(msg){
  if(!publishingBookUpdate){
    try{const saved=JSON.parse(localStorage.getItem(KEY)||'{}'),current=new Map((saved.books||[]).map(b=>[b.id,b]));
-     if(B().some(b=>current.has(b.id)&&bookDataId(current.get(b.id))!==bookDataId(b))){toast('另一页面已更新藏书，请刷新后再保存。若有未保存文字，请先复制。');return false}
+     if(B().some(b=>current.has(b.id)&&(bookDataId(current.get(b.id))!==bookDataId(b)||!bookSourcePolicyMatches(current.get(b.id),b)))){toast('另一页面已更新藏书或清理设置，请刷新后再保存。若有未保存文字，请先复制。');return false}
    }catch{}
  }
  return basePersist(msg);
@@ -63,43 +63,100 @@ async function* lines(file){
     if(rest.trim())yield [++line,rest];
   }finally{await reader.cancel().catch(()=>{})}
 }
-// Only complete, explicitly labelled thinking blocks are removed. Unclosed markers are kept and counted.
-function stripThinking(text,stats){
-  let value=String(text??'');
-  // Keep literal examples in fenced code. Nested tags are handled with a stack.
-  const chunks=value.split(/(^[ \t]{0,3}(?:```|~~~)[^\n]*\n[\s\S]*?^[ \t]{0,3}(?:```|~~~)[^\n]*(?:\n|$))/gm);
-  return chunks.map((part,i)=>{
-    if(i%2)return part;
-    const tags=/<(\/?)(thinking|think|reasoning)\b[^>]*>/gi;let m,stack=[],from=0,out='',start=0;
-    while((m=tags.exec(part))){
-      if(!m[1]&&!/\/\s*>$/.test(m[0])){if(!stack.length)start=m.index;stack.push(m[2].toLowerCase())}
-      else if(m[1]&&stack.at(-1)===m[2].toLowerCase()){
-        stack.pop();if(!stack.length){out+=part.slice(from,start);from=tags.lastIndex;if(stats)stats.cleaned++}
-      }
-    }
-    if(stack.length&&stats)stats.unclosed++;
-    return out+part.slice(from);
-  }).join('');
+// Clean only explicitly chosen, complete source tags; no regex supplied by the user is executed.
+const THINKING_TAGS=['thinking','think','reasoning'];
+const TAG_NAME=/^[\p{L}_][\p{L}\p{N}_.:-]{0,63}$/u;
+function normalizeCleanTags(input){
+ const parts=Array.isArray(input)?input:String(input||'').split(/[,，、;；\s]+/u);
+ const tags=[...new Set(parts.map(value=>String(value).trim().replace(/^<([^<>]+)>$/u,'$1').toLowerCase()).filter(Boolean))];
+ if(tags.length>32||tags.some(tag=>!TAG_NAME.test(tag)))throw Error('请输入最多 32 个标签名称，用逗号分隔，例如 details, memory；不要输入正则或 HTML 属性。');
+ return tags;
 }
-function cleanMessage(m,mode,stats){
-  const obj={name:String(m.name||''),is_user:!!m.is_user,mes:String(m.mes??''),send_date:String(m.send_date||''),is_system:!!m.is_system};
-  if(Array.isArray(m.swipes))obj.swipes=m.swipes.map(String);
-  if(Number.isInteger(m.swipe_id))obj.swipe_id=m.swipe_id;
-  // Preserve only meaningful chat fields; separate reasoning fields are intentionally omitted in remove mode.
-  function cleanExtra(value){
-    if(Array.isArray(value))return value.map(cleanExtra);
-    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>!/^reasoning(?:_|$)|^thinking(?:_|$)|^thoughts?$/i.test(key)).map(([key,v])=>[key,cleanExtra(v)]));
-    return value;
-  }
-  if(m.extra&&typeof m.extra==='object')obj.extra=mode==='remove'?cleanExtra(m.extra):m.extra;
-  if(Array.isArray(m.swipe_info))obj.swipe_info=mode==='remove'?cleanExtra(m.swipe_info):m.swipe_info;
-  if(mode!=='remove'){if(typeof m.reasoning==='string')obj.reasoning=m.reasoning;if(typeof m.thinking==='string')obj.thinking=m.thinking}
-  if(obj.swipes?.[obj.swipe_id]!==undefined)obj.mes=obj.swipes[obj.swipe_id];
-  if(mode==='remove'){obj.mes=stripThinking(obj.mes,stats);if(obj.swipes)obj.swipes=obj.swipes.map(v=>stripThinking(v,stats))}
-  return obj;
+function bookCleanTags(b){try{return normalizeCleanTags(b?.cleanTags||[])}catch{return []}}
+function bookSourcePolicyMatches(a,b){return (a?.thinking||'hide')===(b?.thinking||'hide')&&JSON.stringify(bookCleanTags(a).sort())===JSON.stringify(bookCleanTags(b).sort())}
+function cleanTagStats(){return {cleaned:0,unclosed:0,removedChars:0,fieldsRemoved:0,examples:[]}}
+function stripTaggedBlocks(text,names,stats){
+ const value=String(text??''),selected=new Set(names);if(!selected.size||!value.includes('<'))return value;
+ // Match tag names exactly, including custom Unicode names. Skip code fences, inline code,
+ // HTML comments and raw-text examples; never parse attributes as independent tags.
+ const tokens=/(^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*(?=\r?$))|(`+)|<!--|<(\/?)([\p{L}_][\p{L}\p{N}_.:-]*)(?=[\s/>])/gmu;
+ let m,stack=[],from=0,out='',start=0,invalid=false;
+ const addInvalid=()=>{if(stats)stats.unclosed=(stats.unclosed||0)+1};
+ const removed=(a,b,tag)=>{
+   out+=value.slice(from,a);from=b;
+   if(stats){stats.cleaned=(stats.cleaned||0)+1;let count=0;for(const ch of value.slice(a,b))count++;stats.removedChars=(stats.removedChars||0)+count;
+     if(Array.isArray(stats.examples)&&stats.examples.length<3)stats.examples.push({tag,text:value.slice(a,Math.min(b,a+200)),truncated:b-a>200})}
+ };
+ while((m=tokens.exec(value))){
+   if(m[2]){
+     const fence=m[2],closing=/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(?=\r?$)/gm;closing.lastIndex=tokens.lastIndex;let end;
+     while((end=closing.exec(value)))if(end[1][0]===fence[0]&&end[1].length>=fence.length)break;
+     tokens.lastIndex=end?closing.lastIndex:value.length;continue;
+   }
+   if(m[3]){
+     // Match the same backtick run within this paragraph. An unclosed example is retained.
+     const inline=/`+|\r?\n[ \t]*\r?\n/g;inline.lastIndex=tokens.lastIndex;let end;
+     while((end=inline.exec(value)))if(end[0][0]!=='`'||end[0].length===m[3].length)break;
+     tokens.lastIndex=end?inline.lastIndex:value.length;continue;
+   }
+   if(m[0]==='<!--'){const end=value.indexOf('-->',tokens.lastIndex);tokens.lastIndex=end<0?value.length:end+3;continue}
+   let escapes=0;for(let i=m.index-1;i>=0&&value[i]==='\\';i--)escapes++;if(escapes%2)continue;
+   // Read the whole tag with quoted attributes (including > or < inside quotes).
+   let i=tokens.lastIndex,quote='',end=-1;
+   for(;i<value.length;i++){const c=value[i];if(quote){if(c===quote)quote='';continue}if(c==='"'||c==="'"){quote=c;continue}if(c==='>'){end=i+1;break}if(c==='<')break}
+   if(end<0){if(selected.has(m[5].toLowerCase())&&!m[4])addInvalid();if(stack.length)invalid=true;if(quote){tokens.lastIndex=value.length;break}tokens.lastIndex=Math.max(i,tokens.lastIndex);continue}
+   const rest=value.slice(tokens.lastIndex,end-1),name=m[5].toLowerCase(),close=!!m[4],self=!close&&/\/\s*$/.test(rest);
+   tokens.lastIndex=end;
+   if(!selected.has(name)){
+     // Literal HTML code/pre and raw-text containers can contain tag examples.
+     if(!close&&!self&&['pre','code','textarea','script','style'].includes(name)){const ending=new RegExp('</'+name+'\\s*>','gi');ending.lastIndex=end;const literal=ending.exec(value);tokens.lastIndex=literal?ending.lastIndex:value.length}
+     continue;
+   }
+   if(close){
+     if(!stack.length)continue;
+     if(rest.trim()||stack[stack.length-1]!==name){invalid=true;continue}
+     const root=stack[0];stack.pop();
+     if(!stack.length){if(invalid)addInvalid();else removed(start,end,root);invalid=false}
+   }else if(self){continue}
+   else{if(!stack.length){start=m.index;invalid=false}stack.push(name)}
+ }
+ if(stack.length)addInvalid();
+ return out+value.slice(from);
+}
+function stripThinking(text,stats){return stripTaggedBlocks(text,THINKING_TAGS,stats)}
+function removeThinkingFields(obj,stats){
+ const drop=()=>{if(stats)stats.fieldsRemoved=(stats.fieldsRemoved||0)+1};
+ function cleanExtra(value){
+   if(Array.isArray(value))return value.map(cleanExtra);
+   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>{const keep=!/^reasoning(?:_|$)|^thinking(?:_|$)|^thoughts?$/i.test(key);if(!keep)drop();return keep}).map(([key,v])=>[key,cleanExtra(v)]));
+   return value;
+ }
+ for(const field of ['thinking','reasoning'])if(Object.hasOwn(obj,field)){delete obj[field];drop()}
+ if(obj.extra&&typeof obj.extra==='object')obj.extra=cleanExtra(obj.extra);
+ if(Array.isArray(obj.swipe_info))obj.swipe_info=cleanExtra(obj.swipe_info);
+ return obj;
+}
+// Operate on saved source strings only, before rendering or applying beautification.
+function cleanSourceMessage(m,mode,tags,stats){
+ const obj={...m},names=[...new Set([...(mode==='remove'?THINKING_TAGS:[]),...tags])],strip=v=>stripTaggedBlocks(v,names,stats);
+ if(Array.isArray(obj.swipes)){obj.swipes=obj.swipes.map(strip);if(obj.swipes[obj.swipe_id]!==undefined)obj.mes=obj.swipes[obj.swipe_id];else obj.mes=strip(obj.mes)}
+ else obj.mes=strip(obj.mes);
+ if(mode==='remove')removeThinkingFields(obj,stats);
+ return obj;
+}
+function cleanMessage(m,mode,stats,tags=[]){
+ const obj={name:String(m.name||''),is_user:!!m.is_user,mes:String(m.mes??''),send_date:String(m.send_date||''),is_system:!!m.is_system};
+ if(Array.isArray(m.swipes))obj.swipes=m.swipes.map(String);
+ if(Number.isInteger(m.swipe_id))obj.swipe_id=m.swipe_id;
+ if(m.extra&&typeof m.extra==='object')obj.extra=m.extra;
+ if(Array.isArray(m.swipe_info))obj.swipe_info=m.swipe_info;
+ if(typeof m.reasoning==='string')obj.reasoning=m.reasoning;
+ if(typeof m.thinking==='string')obj.thinking=m.thinking;
+ return cleanSourceMessage(obj,mode,tags,stats);
 }
 function readingText(m,mode){return mode==='keep'?m.mes:stripThinking(m.mes)}
 function titleOf(t,n){const m=String(t).match(/^\s{0,3}#{1,6}\s+([^\n]+)|<!--\s*\[?opening_title::\s*([^\n<>]+?)\s*-->/m);return (m?.[1]||m?.[2]||'第 '+n+' 章').trim().slice(0,120)}
+function chapterDisplay(n,title){const prefix='第 '+n+' 章',name=String(title||'').trim();if(!name)return prefix;const ordinal=name.match(/^第\s*(\d+)\s*章(?:\s*[:：·、.－—-]\s*|\s+|$)/u);if(ordinal&&+ordinal[1]===Number(n)){const rest=name.slice(ordinal[0].length).trim();return rest?prefix+' · '+rest:prefix}return prefix+' · '+name}
 function plain(t){return String(t).replace(/<!--[\s\S]*?-->/g,'').replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim()}
 function chapterRow(id,n,msg,before,mode){
   const text=readingText(msg,mode),excerpt=plain(text).slice(0,100);
@@ -114,7 +171,7 @@ function modal(id,title,markup){
 function msgError(error){console.error(error);toast(error?.message||'操作失败，未修改原有收藏。')}
 async function stageBook(file,opts,progress){
   if(!/\.jsonl$/i.test(file.name)||file.size>MAX_IMPORT||!file.size)throw Error('请选择 256 MB 以内的 SillyTavern JSONL 文件。');
-  const id=uid('book'),stats={cleaned:0,unclosed:0};let before=[],rows=[],n=0,words=0,seen=0,header={},lastName='';
+  const id=uid('book'),stats=cleanTagStats(),cleanTags=normalizeCleanTags(opts.cleanTags||[]);let before=[],rows=[],n=0,words=0,seen=0,header={},lastName='';
   try{
     for await(const [line,raw] of lines(file)){
       if(!raw.trim())continue;
@@ -123,14 +180,14 @@ async function stageBook(file,opts,progress){
       if(!Object.hasOwn(m,'mes')){if(!seen)header={name:m.character_name||'',user:m.user_name||''};continue}
       if(typeof m.mes!=='string')throw Error('第 '+line+' 行正文不是文字。');
       seen++;
-      const clean=cleanMessage(m,opts.thinking,stats);
+      const clean=cleanMessage(m,opts.thinking,stats,cleanTags);
       if(clean.is_user||clean.is_system){before.push(clean);continue}
       lastName=clean.name||lastName;const row=chapterRow(id,++n,clean,before,opts.thinking);before=[];words+=row.words;rows.push(row);
       if(rows.length>=48){await writeChapters(rows);rows=[];progress?.(n);await new Promise(r=>setTimeout(r,0))}
     }
     if(!n)throw Error('没有找到 Char 回复，未创建空藏书。');
     if(rows.length)await writeChapters(rows);
-    const book={id,title:opts.title||file.name.replace(/\.jsonl$/i,''),summary:'',seriesId:'',characterIds:[],characterName:header.name||lastName,tags:[],cover:'',coverUrl:'',themeId:'',chapterCount:n,words,thinking:opts.thinking,showUser:opts.showUser,tail:before,createdAt:Date.now(),updatedAt:Date.now(),position:{chapter:1,page:0,ratio:0},mode:'curl'};
+    const book={id,title:opts.title||file.name.replace(/\.jsonl$/i,''),summary:'',seriesId:'',characterIds:[],characterName:header.name||lastName,tags:[],cover:'',coverUrl:'',themeId:'',chapterCount:n,words,thinking:opts.thinking,cleanTags,showUser:opts.showUser,tail:before,createdAt:Date.now(),updatedAt:Date.now(),position:{chapter:1,page:0,ratio:0},mode:'curl'};
     return {book,stats};
   }catch(err){await eraseBook(id).catch(console.warn);throw err}
 }
@@ -138,7 +195,7 @@ async function importBook(file,opts,progress){
  const {book,stats}=await stageBook(file,opts,progress),previous=B();
  state.books=[book,...previous];
  if(!persist(null)){state.books=previous;await eraseBook(book.id).catch(console.warn);throw Error('收藏元数据保存失败，已保留原收藏。')}
- await askForPersistentStorage();toast('已导入 '+book.chapterCount+' 章'+(stats.unclosed?'；'+stats.unclosed+' 个未闭合思考标签已保留':'')+'。');return book;
+ await askForPersistentStorage();toast('已导入 '+book.chapterCount+' 章。'+slimStatsLabel(stats));return book;
 }
 // Compare full saved message data, not chapter names or filenames. Object key order is irrelevant.
 function stableMessage(value){
@@ -185,7 +242,7 @@ async function compareBookUpdate(old,next,progress){
 }
 function updateBookDialog(b){
  if(importBusy||backupBusy)return;let staged=null,diff=null,busy=false,initialMain=null;
- const d=modal('bookUpdate','更新藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><form><label>最新聊天文件<input type="file" accept=".jsonl,application/jsonl,text/plain" name="file" required></label><p class="muted">沿用这本藏书的思考清理及阅读设置。先检查章节，确认后才更新；封面、关联、阅读进度和摘星保留。</p><div id="vlUpdatePreview" hidden></div><p role="status" id="vlUpdateStatus" class="muted"></p><div class="modal-actions"><button class="button primary" type="submit">检查更新</button></div></form>`);
+ const d=modal('bookUpdate','更新藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><form><label>最新聊天文件<input type="file" accept=".jsonl,application/jsonl,text/plain" name="file" required></label><p class="muted">沿用这本藏书的思考、自定义标签清理及阅读设置。先检查章节，确认后才更新；封面、关联、阅读进度和摘星保留。</p><div id="vlUpdatePreview" hidden></div><p role="status" id="vlUpdateStatus" class="muted"></p><div class="modal-actions"><button class="button primary" type="submit">检查更新</button></div></form>`);
  const f=d.querySelector('form'),file=f.elements.file,btn=f.querySelector('button[type=submit]'),status=d.querySelector('#vlUpdateStatus'),preview=d.querySelector('#vlUpdatePreview'),close=d.querySelector('.modal-head button');
  const cleanup=async()=>{const id=staged?.id;staged=null;if(id)await eraseBook(id).catch(console.warn)};
  d.addEventListener('close',()=>{void cleanup()},{once:true});
@@ -195,8 +252,8 @@ function updateBookDialog(b){
    busy=true;importBusy=true;btn.disabled=true;close.disabled=true;
    try{
      if(!staged){
-       initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount)throw Error('当前藏书在其他页面已更新，请刷新后再试。');status.textContent='正在整理新聊天…';
-       const result=await stageBook(file.files[0],{title:b.title,thinking:b.thinking,showUser:b.showUser},n=>status.textContent='已整理 '+n+' 章…');staged=result.book;
+       initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount||!bookSourcePolicyMatches(saved,b))throw Error('当前藏书在其他页面已更新，请刷新后再试。');status.textContent='正在整理新聊天…';
+       const result=await stageBook(file.files[0],{title:b.title,thinking:b.thinking,cleanTags:bookCleanTags(b),showUser:b.showUser},n=>status.textContent='已整理 '+n+' 章…');staged=result.book;
        diff=await compareBookUpdate(b,staged,n=>status.textContent='已核对原有 '+n+' 章…');
        if(!diff.added&&!diff.changed&&!diff.tailChanged){await cleanup();status.textContent='内容完全相同，无需更新。';return}
        preview.innerHTML=`<div class="vl-update-counts"><div><small>原有章节</small><strong>${b.chapterCount}</strong></div><div><small>新增章节</small><strong>+${diff.added}</strong></div><div><small>更新后</small><strong>${staged.chapterCount}</strong></div></div>`+
@@ -216,11 +273,72 @@ function updateBookDialog(b){
    finally{busy=false;importBusy=false;btn.disabled=false;close.disabled=false}
  };
 }
+function slimStatsLabel(stats){return '移除 '+Number(stats.cleaned||0).toLocaleString()+' 个标签区块、'+Number(stats.removedChars||0).toLocaleString()+' 个字符（含标签）'+(stats.fieldsRemoved?'；清除 '+stats.fieldsRemoved+' 个独立思考字段':'')+(stats.unclosed?'；保留 '+stats.unclosed+' 处未闭合或异常标签':'')+'。'}
+function slimTagFields(existing=[]){return `<fieldset class="vl-slim-fields"><legend>原文标签瘦身（可选）</legend><label class="vl-check"><input type="checkbox" name="trimDetails" ${existing.includes('details')?'checked disabled':''}> 删除原文中的 details 折叠内容</label><label>${existing.length?'新增自定义标签':'自定义删除标签'}<input name="cleanTags" maxlength="2200" placeholder="memory, summary, 时间栏"></label>${existing.length?`<p class="muted">已清理的标签：${esc(existing.join('、'))}（继续保留规则）</p>`:''}<p class="muted">填写标签名称，以逗号分隔；仅删除完整配对的原始消息区块，不处理正则生成的 HTML。</p></fieldset>`}
+function readSlimTags(form,existing=[]){const tags=normalizeCleanTags([...existing,...(form.elements.trimDetails.checked?['details']:[]),...normalizeCleanTags(form.elements.cleanTags.value)]);if(tags.some(x=>THINKING_TAGS.includes(x)))throw Error('思考标签请使用模型思考内容设置，不必在自定义标签中重复填写。');return tags}
+// Build a private staged copy, preserving logical chapter numbers and manual titles.
+// The live book and its bookmarks are not touched until the user confirms.
+async function stageSlimBook(b,mode,tags,progress){
+ const oldId=bookDataId(b),id=uid('book'),stats=cleanTagStats(),affected=[];let changed=0,words=0;
+ try{
+   for(let first=1;first<=b.chapterCount;first+=48){
+     const last=Math.min(b.chapterCount,first+47),rows=await physicalRows(oldId,first,last);
+     if(rows.length!==last-first+1||rows.some((row,i)=>row.number!==first+i))throw Error('原藏书章节缺失，未进行清理。请先核对备份。');
+     const next=rows.map(row=>{
+       const message=cleanSourceMessage(row.message,mode,tags,stats),before=(row.before||[]).map(m=>cleanSourceMessage(m,mode,tags,stats));
+       const data=chapterRow(id,row.number,message,before,mode),custom=row.title!==titleOf(readingText(row.message,b.thinking),row.number);
+       if(custom)data.title=row.title;
+       if(!sameMessages([message,before],[row.message,row.before||[]])){changed++;if(affected.length<8)affected.push(row.number)}
+       words+=data.words;return {...row,...data};
+     });
+     await writeChapters(next);progress?.(last);await new Promise(r=>setTimeout(r,0));
+   }
+   const tail=(b.tail||[]).map(m=>cleanSourceMessage(m,mode,tags,stats)),tailChanged=!sameMessages(tail,b.tail||[]);
+   const dataChanged=changed>0||tailChanged;
+   // No text matches: store only the selected rules at confirmation, no redundant version.
+   if(!dataChanged)await eraseBook(id);
+   return {id:dataChanged?id:null,words,tail,mode,tags,stats,changed,affected,tailChanged,dataChanged};
+ }catch(err){await eraseBook(id).catch(console.warn);throw err}
+}
+function slimBookDialog(b){
+ if(importBusy||backupBusy)return;
+ const existing=bookCleanTags(b);let staged=null,initialMain=null,busy=false;
+ const d=modal('bookSlim','正文瘦身',`<p class="vl-update-bookname">${esc(b.title)}</p><form>${b.thinking==='remove'?'<p class="muted">已启用模型思考内容瘦身。</p>':'<label class="vl-check"><input type="checkbox" name="removeThinking"> 同时删除已保留的模型思考内容</label>'}${slimTagFields(existing)}<p class="muted">先预览，确认后仅清理这本书的原始消息。章数、关联、书签与摘录不删除；若删去正文，原来的具体阅读位置可能偏移。</p><div id="vlSlimPreview" hidden></div><p role="status" class="muted" id="vlSlimStatus"></p><div class="modal-actions"><button class="button primary" type="submit">预览瘦身</button></div></form>`);
+ const f=d.querySelector('form'),btn=f.querySelector('button[type=submit]'),status=d.querySelector('#vlSlimStatus'),preview=d.querySelector('#vlSlimPreview'),close=d.querySelector('.modal-head button'),fields=[...f.querySelectorAll('fieldset input,[name=removeThinking]')],locked=fields.filter(x=>x.disabled);
+ const cleanup=async()=>{const id=staged?.id;staged=null;if(id)await eraseBook(id).catch(console.warn)};
+ d.addEventListener('close',()=>{void cleanup()},{once:true});d.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
+ f.onsubmit=async e=>{
+   e.preventDefault();if(busy||importBusy||backupBusy)return;
+   busy=true;importBusy=true;btn.disabled=true;close.disabled=true;
+   try{
+     if(!staged){
+       const tags=readSlimTags(f,existing),mode=f.elements.removeThinking?.checked?'remove':b.thinking;
+       if(!tags.length&&mode===b.thinking)throw Error('请选择或填写要清理的标签。');
+       initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);
+       if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount||!bookSourcePolicyMatches(saved,b))throw Error('藏书在其他页面已变化，请刷新后再试。');
+       status.textContent='正在扫描原始章节…';fields.forEach(x=>x.disabled=true);
+       staged=await stageSlimBook(b,mode,tags,n=>status.textContent='已检查 '+n+' / '+b.chapterCount+' 章…');
+       const st=staged.stats,examples=st.examples.map(x=>`<pre class="vl-slim-example">${esc(x.text)}${x.truncated?'…':''}</pre>`).join('');
+       preview.innerHTML=`<div class="vl-update-counts"><div><small>受影响章节</small><strong>${staged.changed}</strong></div><div><small>删除区块</small><strong>${st.cleaned}</strong></div><div><small>移除字符</small><strong>${st.removedChars.toLocaleString()}</strong></div></div><p>${esc(slimStatsLabel(st))}</p>${staged.affected.length?`<p class="muted">涉及第 ${staged.affected.join('、')} 章${staged.changed>staged.affected.length?' 等':''}。${staged.tailChanged?'末尾聊天也会清理。':''}</p>`:staged.tailChanged?'<p class="muted">末尾聊天会清理。</p>':''}${examples?`<details><summary>待移除的原文片段（节选）</summary>${examples}</details>`:''}<p class="muted">${staged.dataChanged?'清理前的章节版本暂时保留，确认无误后可在「设置与备份 → 安全清理」中释放旧版章节的空间。':'未匹配到可清理的内容；仅保存所选设置供下次更新。'}</p><label class="vl-check"><input type="checkbox" name="acceptSlim" required> 已检查预览，确认清理原始内容</label>`;
+       preview.hidden=false;fields.forEach(x=>x.disabled=true);btn.textContent='确认瘦身';status.textContent='预览完成，原书尚未修改。';return;
+     }
+     if(localStorage.getItem(KEY)!==initialMain||bookBy(b.id)!==b)throw Error('预览期间收藏发生变化，请重新预览。');
+     const previous=B(),retired=state.retiredBookData,oldPhysical=bookDataId(b);
+     const replacement={...b,thinking:staged.mode,cleanTags:staged.tags,updatedAt:Date.now()};
+     if(staged.dataChanged){replacement.chapterStorageId=staged.id;replacement.words=staged.words;replacement.tail=staged.tail;state.retiredBookData=[...(Array.isArray(retired)?retired:[]),{id:oldPhysical,bookId:b.id,count:b.chapterCount}]}
+     state.books=previous.map(book=>book.id===b.id?replacement:book);
+     let saved=false;publishingBookUpdate=true;try{saved=persist(null)}finally{publishingBookUpdate=false}
+     if(!saved){state.books=previous;if(retired===undefined)delete state.retiredBookData;else state.retiredBookData=retired;throw Error('瘦身保存失败，原藏书未修改。')}
+     const message=slimStatsLabel(staged.stats);staged=null;cache.clear();chapterCache.clear();d.close();render();toast('瘦身完成。'+message);
+   }catch(err){await cleanup();preview.hidden=true;preview.replaceChildren();fields.forEach(x=>x.disabled=locked.includes(x));btn.textContent='预览瘦身';status.textContent=err.message;toast(err.message)}
+   finally{busy=false;importBusy=false;btn.disabled=false;close.disabled=false}
+ };
+}
 function importDialog(){
   if(importBusy)return;
-  const d=modal('bookImport','导入长篇藏书',`<form><label>聊天文件<input type="file" accept=".jsonl,application/jsonl,text/plain" required name="file"></label><label>书名（可选）<input name="title" maxlength="160" placeholder="默认使用文件名"></label><label>模型思考内容<select name="thinking"><option value="remove">导入时删除明确的思考内容（瘦身）</option><option value="hide">保留内容，阅读时隐藏</option><option value="keep">保留并显示</option></select></label><label class="vl-check"><input name="showUser" type="checkbox"> 阅读时显示 U 的回复</label><p class="muted">每条 Char 回复为一章，默认使用当前选中的回复，其他 Swipe 保留。原 JSONL 文件不受影响。</p><p role="status" class="muted" id="importStatus"></p><div class="modal-actions"><button class="button primary" type="submit">导入藏书</button></div></form>`);
+  const d=modal('bookImport','导入长篇藏书',`<form><label>聊天文件<input type="file" accept=".jsonl,application/jsonl,text/plain" required name="file"></label><label>书名（可选）<input name="title" maxlength="160" placeholder="默认使用文件名"></label><label>模型思考内容<select name="thinking"><option value="remove">导入时删除明确的思考内容（瘦身）</option><option value="hide">保留内容，阅读时隐藏</option><option value="keep">保留并显示</option></select></label>${slimTagFields()}<label class="vl-check"><input name="showUser" type="checkbox"> 阅读时显示 U 的回复</label><p class="muted">每条 Char 回复为一章，默认使用当前选中的回复，其他 Swipe 保留。原 JSONL 文件不受影响。</p><p role="status" class="muted" id="importStatus"></p><div class="modal-actions"><button class="button primary" type="submit">导入藏书</button></div></form>`);
   const f=d.querySelector('form');f.onsubmit=async e=>{e.preventDefault();if(importBusy)return;importBusy=true;const btn=f.querySelector('button[type="submit"]');btn.disabled=true;d.querySelector('.modal-head button').disabled=true;const lock=e=>e.preventDefault();d.addEventListener('cancel',lock);
-    try{await importBook(f.elements.file.files[0],{title:f.elements.title.value.trim(),thinking:f.elements.thinking.value,showUser:f.elements.showUser.checked},n=>d.querySelector('#importStatus').textContent='已整理 '+n+' 章…');d.close();resetBookFilters();go('books')}
+    try{await importBook(f.elements.file.files[0],{title:f.elements.title.value.trim(),thinking:f.elements.thinking.value,cleanTags:readSlimTags(f),showUser:f.elements.showUser.checked},n=>d.querySelector('#importStatus').textContent='已整理 '+n+' 章…');d.close();resetBookFilters();go('books')}
     catch(err){d.querySelector('#importStatus').textContent=err.message;msgError(err)}
     finally{importBusy=false;btn.disabled=false;d.querySelector('.modal-head button').disabled=false;d.removeEventListener('cancel',lock)}
   };
@@ -270,7 +388,7 @@ function enhanceBookRelations(){
  }
 }
 function bookMenu(b){
- const d=modal('bookMenu','管理藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><div class="vl-book-menu"><button class="pill" data-vl="update-book" data-id="${esc(b.id)}">更新藏书</button><button class="pill" data-vl="edit-book" data-id="${esc(b.id)}">整理藏书</button><button class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button></div>`);return d;
+ const d=modal('bookMenu','管理藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><div class="vl-book-menu"><button class="pill" data-vl="update-book" data-id="${esc(b.id)}">更新藏书</button><button class="pill" data-vl="edit-book" data-id="${esc(b.id)}">整理藏书</button><button class="pill" data-vl="slim-book" data-id="${esc(b.id)}">正文瘦身</button><button class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button></div>`);return d;
 }
 function manageBook(b){
  const d=modal('bookManage','整理藏书',`<form><label>书名<input name="title" required maxlength="160" value="${esc(b.title)}"></label><label>简介<textarea name="summary" rows="3">${esc(b.summary||'')}</textarea></label><label>系列<select name="seriesId"><option value="">未分类</option>${state.series.map(s=>`<option value="${esc(s.id)}" ${b.seriesId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><fieldset class="vl-role-selection"><legend>关联角色</legend><div class="vl-role-options">${state.characters.map(c=>`<label class="vl-role-option"><input type="checkbox" name="characters" value="${esc(c.id)}" ${(b.characterIds||[]).includes(c.id)?'checked':''}><span>${esc(c.name)}</span></label>`).join('')||'<span class="muted">请先在角色档案中新建角色</span>'}</div></fieldset><label>标签<input name="tags" value="${esc((b.tags||[]).join('，'))}"></label><label>阅读主题<select name="themeId"><option value="">继承系列 / 全局</option>${state.themes.map(t=>`<option value="${esc(t.id)}" ${b.themeId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><label>配乐歌单<select name="playlistId"><option value="">保持当前音乐</option>${state.playlists.map(p=>`<option value="${esc(p.id)}" ${b.playlistId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><div class="modal-actions"><button type="button" class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button><button class="button primary" type="submit">保存</button></div></form>`);
@@ -435,12 +553,12 @@ function openDir(){
  function paint(){
    if(bookmarkView)return;
    const start=Math.max(0,Math.floor(win.scrollTop/rowH)-5),end=Math.min(shown.length,start+Math.ceil(win.clientHeight/rowH)+12);
-   space.style.height=shown.length*rowH+'px';space.innerHTML=shown.slice(start,end).map((r,i)=>`<button class="vl-dir-row ${r.number===s.number?'current':''}" style="top:${(start+i)*rowH}px" data-number="${r.number}"><span>第 ${r.number} 章 · ${esc(r.title)}</span><small>${r.words} 字 · ${esc(r.excerpt||'')}</small></button>`).join('');
+   space.style.height=shown.length*rowH+'px';space.innerHTML=shown.slice(start,end).map((r,i)=>`<button class="vl-dir-row ${r.number===s.number?'current':''}" style="top:${(start+i)*rowH}px" data-number="${r.number}"><span>${esc(chapterDisplay(r.number,r.title))}</span><small>${r.words} 字 · ${esc(r.excerpt||'')}</small></button>`).join('');
  }
  function setRows(list,locate=false){shown=desc?[...list].reverse():list;d.querySelector('#dirCount').textContent='共 '+shown.length+' 章';space.style.height=shown.length*rowH+'px';if(!bookmarkView){win.scrollTop=locate?Math.max(0,shown.findIndex(r=>r.number===s.number)*rowH-rowH):0;paint()}}
  function paintBookmarks(){
    const items=bookBookmarks(s.book.id).slice().sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),names=new Map(all.map(r=>[r.number,r.title]));bookmarkTab.textContent='书签 ('+items.length+')';
-   marks.innerHTML=items.slice(0,bookmarkLimit).map(m=>`<div class="vl-bookmark-row" data-bookmark-id="${esc(m.id)}"><button type="button" class="vl-bookmark-open" data-bookmark-open="${esc(m.id)}"><strong>第 ${esc(m.chapter)} 章${names.get(m.chapter)?' · '+esc(names.get(m.chapter)):''}</strong><small>本章进度 ${Math.round(bookmarkRatio(m)*100)}%${m.note?' · '+esc(m.note):''}</small></button><button type="button" class="pill vl-bookmark-delete" data-bookmark-delete="${esc(m.id)}" aria-label="删除第 ${esc(m.chapter)} 章的这条书签">删除</button></div>`).join('')||'<div class="empty">还没有书签</div>';
+   marks.innerHTML=items.slice(0,bookmarkLimit).map(m=>`<div class="vl-bookmark-row" data-bookmark-id="${esc(m.id)}"><button type="button" class="vl-bookmark-open" data-bookmark-open="${esc(m.id)}"><strong>${esc(chapterDisplay(m.chapter,names.get(m.chapter)))}</strong><small>本章进度 ${Math.round(bookmarkRatio(m)*100)}%${m.note?' · '+esc(m.note):''}</small></button><button type="button" class="pill vl-bookmark-delete" data-bookmark-delete="${esc(m.id)}" aria-label="删除第 ${esc(m.chapter)} 章的这条书签">删除</button></div>`).join('')||'<div class="empty">还没有书签</div>';
    if(items.length>bookmarkLimit)marks.insertAdjacentHTML('beforeend','<button type="button" class="pill" id="dirBookmarkMore">显示更多书签</button>');
  }
  function switchTab(showMarks){
@@ -787,13 +905,30 @@ async function storageDialog(){
    }catch(err){state.stories=oldStories;state.coverAssets=oldAssets;for(const [k,v] of Object.entries(oldDrafts))if(v!==null)localStorage.setItem(k,v);msgError(err)}
  };
 }
+const archiveQueries={characters:'',series:'',themes:''};
+function installArchiveSearch(){
+ const page=currentPage;if(!Object.hasOwn(archiveQueries,page))return;
+ const area=$('#pageContent'),theme=page==='themes',grid=theme?area.querySelector('#violet-fold-theme'):area.querySelector('.module-grid');if(!grid)return;
+ const selector=theme?'edit-theme':page==='characters'?'character-stories':'edit-series',records=theme?state.themes:page==='characters'?state.characters:state.series;
+ const items=[...grid.querySelectorAll('[data-action="'+selector+'"]')].map(button=>({node:button.closest(theme?'.list-row':'.panel'),record:records.find(r=>r.id===button.dataset.id)})).filter(x=>x.node&&x.record);
+ const search=document.createElement('div');search.className='toolbar vl-archive-search';const label=theme?'搜索主题名称…':page==='characters'?'搜索角色姓名、简介…':'搜索系列名称…';
+ search.innerHTML=`<input type="search" id="vlArchiveQuery" placeholder="${esc(label)}" aria-label="${esc(label)}"><button type="button" class="pill" id="vlArchiveClear" hidden>清空</button><span class="muted vl-archive-count" role="status"></span>`;
+ const empty=document.createElement('div');empty.className='empty vl-archive-empty';empty.hidden=true;empty.textContent='没有符合条件的'+(theme?'主题':page==='characters'?'角色':'系列')+'。';
+ if(theme){grid.prepend(search);grid.append(empty)}else{grid.before(search);grid.after(empty)}
+ const input=search.querySelector('input'),clear=search.querySelector('button'),count=search.querySelector('[role=status]');input.value=archiveQueries[page];
+ function paint(){archiveQueries[page]=input.value;const q=input.value.trim().toLowerCase();let matches=0;
+   for(const {node,record} of items){const words=page==='characters'?[record.name,record.description]:[record.name];const show=!q||words.join(' ').toLowerCase().includes(q);node.classList.toggle('vl-archive-hidden',!show);if(show)matches++}
+   clear.hidden=!input.value;count.textContent=q?matches+' / '+items.length:'共 '+items.length+(theme?' 个主题':page==='characters'?' 位角色':' 个系列');empty.hidden=!(q&&matches===0);
+ }
+ input.addEventListener('input',paint);clear.onclick=()=>{input.value='';paint();input.focus()};paint();
+}
 const legacyRender=render,legacyAction=action;
 titles.books='把漫长的故事装订成书';titles.stars='把心动的瞬间收藏起来';
 render=function(){
  if(currentPage==='books'||currentPage==='stars'){
    $('#pageTitle').textContent=titles[currentPage];$$('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.page===currentPage));currentPage==='books'?renderBooks():renderStars();
  }else{
-   legacyRender();enhanceBookRelations();
+   legacyRender();enhanceBookRelations();installArchiveSearch();
    if(currentPage==='settings'){
      const oldRestore=$('#restoreFile');if(oldRestore)oldRestore.closest('.panel').querySelectorAll('p').forEach(p=>{if(p.textContent.includes('不支持 ZIP'))p.textContent='完整迁移请选择 ZIP；旧 JSON 仍可兼容导入。'});
      const panel=document.createElement('section');panel.className='panel';panel.style.marginTop='16px';panel.innerHTML='<h3>完整备份与存储管理</h3><div class="toolbar"><button class="button primary" data-vl="backup">导出完整 ZIP</button><button class="button secondary" data-vl="restore">导入 ZIP / JSON</button><button class="button secondary" data-vl="storage">安全清理</button><button class="button secondary" data-lock-access>退出登录</button></div>';
@@ -812,6 +947,7 @@ openReader=function(st){selectedText='';legacyOpenReader(st);let b=$('#readerSta
 $('#quickImport').onclick=()=>currentPage==='books'?importDialog():openStory();
 $('#nav [data-page=books]')?.addEventListener('click',resetBookFilters,true);
 $('#nav [data-page=stars]')?.addEventListener('click',resetStarFilters,true);
+for(const page of Object.keys(archiveQueries))$('#nav [data-page='+page+']')?.addEventListener('click',()=>{archiveQueries[page]=''},true);
 document.addEventListener('click',e=>{
  const btn=e.target.closest('[data-vl]');if(!btn)return;const k=btn.dataset.vl,id=btn.dataset.id,b=bookBy(id),s=session,star=S().find(x=>x.id===id);
  if(k==='import')importDialog();
@@ -822,6 +958,7 @@ document.addEventListener('click',e=>{
  else if(k==='manage'&&b)bookMenu(b);
   else if(k==='edit-book'&&b){$('#bookMenu')?.close();manageBook(b)}
   else if(k==='update-book'&&b){$('#bookMenu')?.close();updateBookDialog(b)}
+  else if(k==='slim-book'&&b){$('#bookMenu')?.close();slimBookDialog(b)}
  else if(k==='delete-book'&&b)void deleteBook(b);
  else if(k==='tools')$('#vlTools').hidden=!$('#vlTools').hidden;
  else if(k==='close-reader')dialog.close();
