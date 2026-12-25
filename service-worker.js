@@ -1,4 +1,4 @@
-const CACHE_NAME='violet-storybook-shell-v7';
+const CACHE_NAME='violet-storybook-shell-v8';
 const SHELL=['./','./index.html','./styles.css','./app.js','./access.js','./access.css','./library-upgrade.js','./library-upgrade.css','./book-worker.js','./backup-zip.js','./manifest.webmanifest','./celestial-book-icon.jpg','./Hurricane-Regular.ttf'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE_NAME).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('violet-storybook-shell-')&&k!==CACHE_NAME).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));

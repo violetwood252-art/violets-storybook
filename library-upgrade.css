@@ -111,3 +111,16 @@
 .vl-bookmark-open small{color:var(--muted);font-size:12px}
 .vl-bookmark-delete{flex:none;min-height:36px}
 @media(max-width:600px){.vl-role-reading-actions button{flex-basis:100px}.vl-directory-tabs button{flex:1}.vl-star-kinds button{flex:1}#bookManage .vl-role-options{max-height:160px}.vl-bookmark-row{gap:6px}}
+
+/* Narrowly scoped filtering; do not rebuild or change an editor's unsaved state. */
+#pageContent .vl-archive-hidden,#pageContent .vl-archive-search [hidden],#pageContent .vl-archive-empty[hidden]{display:none!important}
+#pageContent .vl-archive-search{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
+#pageContent .vl-archive-search input{flex:1 1 140px;width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+#pageContent .vl-archive-search button{flex:none;min-height:36px}
+#pageContent .vl-archive-search .vl-archive-count{flex:none;font-size:12px}
+#violet-fold-theme .vl-archive-search .vl-archive-count{flex-basis:100%}
+.vl-slim-fields{margin:12px 0;padding:10px;min-width:0;border:1px solid var(--line);border-radius:var(--radius,6px)}
+.vl-slim-fields legend{font-weight:600;padding:0 5px}
+.vl-slim-fields input:not([type=checkbox]){max-width:100%;box-sizing:border-box}
+#vlSlimPreview .vl-slim-example{overflow:auto;max-height:130px;padding:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:var(--paper);border:1px solid var(--line)}
+#vlSlimPreview[hidden]{display:none!important}
