@@ -194,12 +194,12 @@ async function storyCoverProgressRegression(browser,url,viewport){
   await page.locator('#storyForm [name=title]').fill('测试番外');await page.locator('#storyForm [name=body]').fill('### 标题\n\n正文');
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=','base64');
   await page.locator('#storyForm [name=coverFile]').setInputFiles({name:'a.png',mimeType:'image/png',buffer:png});
-  await page.locator('#saveStory').click();await page.waitForFunction(()=>state.stories.some(s=>s.title==='测试番外'));
+  await page.locator('#saveStory').click();await page.locator('#storyDialog').waitFor({state:'hidden'});assert(await page.evaluate(()=>state.stories.some(s=>s.title==='测试番外')));
   await page.locator('[data-action=new-story]').click();await page.locator('#storyForm [name=title]').fill('复用封面');await page.locator('#storyForm [name=body]').fill('复用正文');
-  await page.locator('#storyForm [name=reuseCover]').selectOption({label:'测试番外'});await page.locator('#saveStory').click();await page.waitForFunction(()=>state.stories.some(s=>s.title==='复用封面'));
+  await page.locator('#storyForm [name=reuseCover]').selectOption({label:'测试番外'});await page.locator('#saveStory').click();await page.locator('#storyDialog').waitFor({state:'hidden'});assert(await page.evaluate(()=>state.stories.some(s=>s.title==='复用封面')));
   const covers=await page.evaluate(()=>{const data=JSON.parse(localStorage.getItem(KEY));return [data.stories.filter(s=>['测试番外','复用封面'].includes(s.title)).map(x=>x.cover),Object.keys(data.coverAssets).length]});
   assert.equal(covers[0][0],covers[0][1]);assert.equal(covers[1],1);check('封面上传和真实去重');
-  await page.locator('[data-action=edit]').first().click();assert.equal(await page.locator('#editForm input[type=file]').count(),1);await page.locator('#editForm [name=body]').fill('修改后正文');await page.locator('#saveEdit').click();
+  await page.locator('[data-action=edit]').first().click();assert.equal(await page.locator('#editForm input[type=file]').count(),1);await page.locator('#editForm [name=body]').fill('修改后正文');await page.locator('#saveEdit').click();await page.locator('#editDialog').waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>state.stories.find(s=>s.title==='复用封面').raw),'复用正文');check('编辑后原稿独立保留');
   await page.locator('[data-page=characters]').click();await page.locator('[data-action=character-stories]').first().click();assert.equal(await page.locator('#storyGrid .story-card').count(),1);await page.locator('[data-page=stories]').click();assert.equal(await page.locator('#storyGrid .story-card').count(),3);check('角色关联精确筛选、清除筛选');
   await page.locator('[data-page=themes]').click();
@@ -342,7 +342,7 @@ async function storyCoverProgressRegression(browser,url,viewport){
   await page.locator('#vlReader [data-vl=tools]').click();await page.locator('[data-vl=close-reader]').click();await page.locator('[data-page=settings]').click();await page.locator('[data-vl=storage]').click();await page.locator('#storageManage').waitFor({state:'visible'});check('安全清理面板');await page.locator('#storageManage .modal-head button').click();
   await page.evaluate(()=>{const s=state.stories[0];s.history=[{title:'旧版本',body:'暂时历史'}];localStorage.setItem(KEY+'-draft-'+s.id,'未保存');persist(null)});
   await page.locator('[data-vl=storage]').click();await page.locator('#storageManage [name=history]').check();await page.locator('#storageManage [name=drafts]').check();await page.locator('#storageManage form button').click();
-  await page.waitForFunction(()=>state.stories.every(s=>!s.history?.length)&&!Object.keys(localStorage).some(k=>k.startsWith(KEY+'-draft-')));assert.equal(await page.evaluate(()=>state.stories.length),3);assert.equal(await page.evaluate(()=>state.books.length),1);check('真实历史/草稿删除，正式收藏完好');
+  await page.waitForFunction(()=>!VioletCollection.busy&&state.stories.every(s=>!s.history?.length)&&!Object.keys(localStorage).some(k=>k.startsWith(KEY+'-draft-')));assert.equal(await page.evaluate(()=>state.stories.length),3);assert.equal(await page.evaluate(()=>state.books.length),1);check('真实历史/草稿删除，正式收藏完好');
   assert.deepEqual(errors,[]);fs.unlinkSync(zip);check('浏览器无未处理 JS 错误');
   const offline=await browser.newContext({viewport:{width:390,height:780},serviceWorkers:'allow'});await rememberTestDevice(offline);const op=await offline.newPage();await op.route('https://fontsapi.zeoseven.com/**',r=>r.abort());await op.goto(url);
   await op.evaluate(()=>navigator.serviceWorker.ready);await op.waitForFunction(()=>navigator.serviceWorker.controller);await offline.setOffline(true);
