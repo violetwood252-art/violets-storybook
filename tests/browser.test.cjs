@@ -75,11 +75,114 @@ async function musicRegression(browser,url,viewport){
  }finally{await context.close()}
 }
 
+
+async function storyCoverProgressRegression(browser,url,viewport){
+ const context=await browser.newContext({viewport,hasTouch:true,serviceWorkers:'block'});
+ try{
+  await rememberTestDevice(context);const p=await context.newPage(),errors=[];
+  p.on('pageerror',e=>errors.push(String(e)));
+  await p.route('https://fontsapi.zeoseven.com/**',r=>r.abort());
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=','base64');
+  const remote='https://cover.test/story.png',remoteBook='https://cover.test/book.png';
+  await p.route('https://cover.test/**',r=>r.fulfill({status:200,contentType:'image/png',body:png}));
+  await p.goto(url);await p.locator('[data-page=stories]').tap();
+  const longBody=Array.from({length:100},(_,i)=>'第'+(i+1)+'段。阅读进度测试：雨夜与窗边的微光。'.repeat(5)).join('\n\n');
+  const storyForm=p.locator('#storyForm'),edit=p.locator('#editForm');
+  const card=id=>p.locator('#pageContent .story-card').filter({has:p.locator('[data-action=read][data-id="'+id+'"]')});
+  const saved=async(id)=>p.evaluate(id=>JSON.parse(localStorage.getItem(KEY)).stories.find(s=>s.id===id),id);
+  const saveEdit=async()=>{await p.locator('#saveEdit').tap();await p.locator('#editDialog').waitFor({state:'hidden'})};
+  const preview=async(form)=>{await form.locator('[data-cover-preview-image]').waitFor({state:'visible'});await p.waitForFunction(()=>[...document.querySelectorAll('dialog[open] [data-cover-preview-image]')].some(img=>!img.hidden&&img.naturalWidth>0),null,{timeout:10000});assert(await form.locator('[data-cover-preview-image]').evaluate(img=>img.naturalWidth>0));};
+  const create=async(name,summary,body,setCover)=>{
+   await p.locator('[data-action=new-story]').tap();await storyForm.locator('[name=title]').fill(name);await storyForm.locator('[name=summary]').fill(summary);await storyForm.locator('[name=body]').fill(body);
+   await setCover(storyForm);await preview(storyForm);await p.locator('#saveStory').tap();await p.locator('#storyDialog').waitFor({state:'hidden'});return p.evaluate(name=>state.stories.find(s=>s.title===name).id,name)
+  };
+  const editStory=async(id)=>{await card(id).locator('[data-action=edit]').tap();await p.locator('#editDialog').waitFor({state:'visible'})};
+  const urlId=await create('网络封面·读进度','初始网络简介',longBody,f=>f.locator('[name=coverUrl]').fill(remote));
+  await editStory(urlId);assert.equal(await edit.locator('[name=coverUrl]').inputValue(),remote);await preview(edit);
+  await edit.locator('[name=coverUrl]').fill('');assert.match(await edit.locator('[data-cover-preview-status]').innerText(),/移除/);
+  assert.equal((await saved(urlId)).coverUrl,remote);await p.locator('#editDialog [data-close-dialog=editDialog]').last().tap();await p.locator('#editDialog').waitFor({state:'hidden'});
+  assert.equal((await saved(urlId)).coverUrl,remote);
+  await editStory(urlId);await edit.locator('[name=coverUrl]').fill('');await edit.locator('[name=summary]').fill('保存后重开验证的中文简介');await saveEdit();
+  assert.equal((await saved(urlId)).cover,'');assert.equal((await saved(urlId)).coverUrl,'');assert.equal(await card(urlId).locator('.story-cover-image').count(),0);
+  await p.reload();await p.locator('[data-page=stories]').tap();
+  assert.equal(await card(urlId).locator('.story-cover-image').count(),0);assert.match(await card(urlId).locator('.summary').innerText(),/保存后重开验证的中文简介/);
+  check(viewport.width+'px 网络封面清空 URL、取消不保存、刷新保留简介');
+  const localId=await create('本地图源','本地简介',longBody,f=>f.locator('[name=coverFile]').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:png}));
+  const copyId=await create('复用图片','复用简介','正常正文。',f=>f.locator('[name=reuseCover]').selectOption(localId));
+  await p.reload();await p.locator('[data-page=stories]').tap();
+  const shared=(await saved(localId)).cover;assert(shared.startsWith('cover-ref:'));assert.equal((await saved(copyId)).cover,shared);
+  await editStory(copyId);assert.equal(await edit.locator('[name=coverUrl]').inputValue(),'');await preview(edit);
+  await edit.locator('[name=summary]').fill('保留共享封面的简介');await saveEdit();assert.equal((await saved(copyId)).cover,shared);
+  await editStory(copyId);await edit.locator('[data-remove-cover]').tap();assert.match(await edit.locator('[data-cover-preview-status]').innerText(),/移除/);
+  await p.locator('#editDialog [data-close-dialog=editDialog]').last().tap();await p.locator('#editDialog').waitFor({state:'hidden'});assert.equal((await saved(copyId)).cover,shared);
+  await editStory(copyId);await preview(edit);await edit.locator('[data-remove-cover]').tap();await saveEdit();
+  assert.equal((await saved(copyId)).cover,'');assert.equal((await saved(copyId)).coverUrl,'');assert.equal((await saved(localId)).cover,shared);
+  assert(await p.evaluate(id=>!!JSON.parse(localStorage.getItem(KEY)).coverAssets[id.slice(10)],shared));assert.equal(await card(localId).locator('.story-cover-image').count(),1);
+  check('本地/共享图片预览、仅修改简介保留图片、移除不删除原图');
+  // Outer dialog is genuinely scrollable; the article itself is not.
+  await card(urlId).locator('[data-action=read]').tap();const dialog=p.locator('#readerDialog');
+  const ratioInfo=await dialog.evaluate(d=>({max:d.scrollHeight-d.clientHeight,bodyMax:document.getElementById('readerBody').scrollHeight-document.getElementById('readerBody').clientHeight}));
+  assert(ratioInfo.max>500);assert(ratioInfo.bodyMax<5);assert.equal((await saved(urlId)).readProgress,0);
+  // Real Chromium touch events, rather than only setting the scroll offset.
+  const cdp=await context.newCDPSession(p),box=await dialog.boundingBox();
+  const x=Math.floor(box.x+box.width*.5),y1=Math.floor(box.y+box.height*.78),y2=Math.floor(box.y+box.height*.40);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y:y1}]});
+  for(let k=1;k<=12;k++){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:Math.round(y1+(y2-y1)*k/12)}]});await p.waitForTimeout(23)}
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await cdp.detach();
+  await p.waitForFunction(id=>document.querySelector('#readerDialog').scrollTop>10&&state.stories.find(s=>s.id===id).readProgress>0,urlId,{timeout:10000});
+  await p.waitForTimeout(300);check(viewport.width+'px 真实触屏滑动推动番外进度');
+  await dialog.evaluate(d=>{d.scrollTop=Math.round((d.scrollHeight-d.clientHeight)*.28)});
+  await p.waitForFunction(id=>{const n=state.stories.find(s=>s.id===id).readProgress;return n>10&&n<65},urlId);
+  const first=await p.evaluate(id=>state.stories.find(s=>s.id===id).readProgress,urlId);
+  await dialog.evaluate(d=>d.scrollTop=0);await p.waitForTimeout(120);
+  assert.equal(await p.evaluate(id=>state.stories.find(s=>s.id===id).readProgress,urlId),first);
+  // Close in the same task as the new scroll, before debounced persistence.
+  await dialog.evaluate(d=>{d.scrollTop=Math.round((d.scrollHeight-d.clientHeight)*.58);document.getElementById('closeReader').click()});
+  await dialog.waitFor({state:'hidden'});const middle=(await saved(urlId)).readProgress;assert(middle>first&&middle<100);
+  assert.match(await card(urlId).locator('[data-story-progress]').innerText(),new RegExp(middle+'%'));
+  await p.reload();await p.locator('[data-page=stories]').tap();assert.equal((await saved(urlId)).readProgress,middle);
+  await card(urlId).locator('[data-action=read]').tap();assert.match(await p.locator('#readProgress').innerText(),new RegExp(middle+'%'));
+  await dialog.evaluate(d=>{d.scrollTop=Math.round((d.scrollHeight-d.clientHeight)*.74)});
+  await p.reload();await p.locator('[data-page=stories]').tap();const afterRefresh=(await saved(urlId)).readProgress;assert(afterRefresh>middle&&afterRefresh<100);
+  check('阅读中直接刷新也会保存最新进度');
+  await card(urlId).locator('[data-action=read]').tap();assert.match(await p.locator('#readProgress').innerText(),new RegExp(afterRefresh+'%'));
+  await dialog.evaluate(d=>{d.scrollTop=d.scrollHeight});await p.waitForFunction(id=>state.stories.find(s=>s.id===id).readProgress===100,urlId);
+  await p.locator('#readerDone').tap();await dialog.waitFor({state:'hidden'});assert.equal((await saved(urlId)).readProgress,100);
+  check(viewport.width+'px 弹窗真实滚动中间进度、回看不退、立即关闭保存、重开及读完');
+  // A theme may make the article a scroll container in its own right.
+  await card(localId).locator('[data-action=read]').tap();
+  const body=p.locator('#readerBody');
+  await body.evaluate(el=>{el.style.setProperty('height','240px','important');el.style.setProperty('overflow-y','auto','important');el.scrollTop=Math.round((el.scrollHeight-el.clientHeight)*.42)});
+  await p.waitForFunction(id=>{const n=state.stories.find(s=>s.id===id).readProgress;return n>=39&&n<=45},localId);
+  await p.locator('#markRead').tap();assert.equal((await saved(localId)).readProgress,100);await body.evaluate(el=>{el.style.removeProperty('height');el.style.removeProperty('overflow-y')});await p.locator('#readerDone').tap();
+  check('自定义正文内层滚动与手动标记读完');
+  await card(copyId).locator('[data-action=read]').tap();await p.locator('#closeReader').tap();await dialog.waitFor({state:'hidden'});assert.equal((await saved(copyId)).readProgress,0);
+  check('短篇仅打开关闭不自动标记读完，原有已读记录保留');
+  // Use the normal import and manage editor for long books, with an independent chapter store.
+  await p.locator('[data-page=books]').tap();await p.locator('[data-vl=import]').tap();
+  const rows=[{user_name:'U',character_name:'C',chat_metadata:{}},{name:'C',is_user:false,mes:'一章原文，封面测试。'}].map(x=>JSON.stringify(x)).join('\n');
+  await p.locator('#bookImport [name=file]').setInputFiles({name:'封面藏书测试.jsonl',mimeType:'text/plain',buffer:Buffer.from(rows)});
+  await p.locator('#bookImport button[type=submit]').tap();await p.waitForFunction(()=>state.books?.length===1);
+  const bookId=await p.evaluate(()=>state.books[0].id);const book=()=>p.evaluate(id=>JSON.parse(localStorage.getItem(KEY)).books.find(b=>b.id===id),bookId);
+  const openBook=async()=>{await p.locator('[data-vl=manage][data-id="'+bookId+'"]').tap();await p.locator('[data-vl=edit-book]').tap();await p.locator('#bookManage').waitFor({state:'visible'})};
+  const bf=p.locator('#bookManage form');const saveBook=async()=>{await bf.locator('button[type=submit]').tap();await p.locator('#bookManage').waitFor({state:'detached'})};
+  await openBook();await bf.locator('[name=summary]').fill('藏书简介保留');await bf.locator('[name=coverUrl]').fill(remoteBook);await preview(bf);await saveBook();assert.equal((await book()).coverUrl,remoteBook);
+  await openBook();await preview(bf);await bf.locator('[name=coverUrl]').fill('');await saveBook();assert.equal((await book()).cover,'');assert.equal((await book()).coverUrl,'');
+  await openBook();await bf.locator('[name=reuseCover]').selectOption(localId);await preview(bf);await saveBook();assert.equal((await book()).cover,shared);
+  await openBook();await bf.locator('[data-remove-cover]').tap();await saveBook();assert.equal((await book()).cover,'');assert.equal((await saved(localId)).cover,shared);
+  await p.reload();await p.locator('[data-page=books]').tap();assert.equal((await book()).coverUrl,'');assert.equal((await book()).summary,'藏书简介保留');assert.equal((await book()).chapterCount,1);assert.equal(await p.locator('.vl-book-cover img').count(),0);
+  await openBook();assert.equal(await bf.locator('[name=summary]').inputValue(),'藏书简介保留');assert.equal(await bf.locator('[data-cover-preview-image]').isVisible(),false);
+  assert.deepEqual(errors,[]);check(viewport.width+'px 长篇藏书 URL/共享图片移除、反复重开简介及原章节保留');
+ }finally{await context.close()}
+}
+
 (async()=>{
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/';
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});let ctx=await browser.newContext({viewport:{width:720,height:1000},hasTouch:true,acceptDownloads:true,serviceWorkers:'block'});await rememberTestDevice(ctx);let page=await ctx.newPage();const errors=[];
  page.on('pageerror',e=>{errors.push(String(e));console.error('PAGE',e)});page.on('dialog',d=>d.accept());await page.route('https://fontsapi.zeoseven.com/**',r=>r.abort());await page.goto(url);
  try{
+  await storyCoverProgressRegression(browser,url,{width:390,height:780});
+  await storyCoverProgressRegression(browser,url,{width:720,height:1000});
   await musicRegression(browser,url,{width:390,height:780});
   await musicRegression(browser,url,{width:720,height:1000});
   await page.locator('[data-page=stories]').click();assert(await page.locator('.story-card').count()>0);check('旧番外首页可用');
