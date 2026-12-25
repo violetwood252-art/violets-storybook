@@ -1,9 +1,10 @@
 /* ZIP32 writer (stored) and reader (stored/deflate). CRC32 validation, no external dependencies. */
 (function(){
   const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
-  const LIMIT=512*1024*1024,MAX_FILES=30000;
+  const LIMIT=2*1024*1024*1024,MAX_FILES=30000;
   const table=Uint32Array.from({length:256},(_,i)=>{for(let n=0;n<8;n++)i=i&1?0xedb88320^(i>>>1):i>>>1;return i>>>0});
-  function crc(bytes){let c=0xffffffff;for(const b of bytes)c=table[(c^b)&255]^(c>>>8);return(c^0xffffffff)>>>0}
+  function crcUpdate(c,bytes){for(let i=0;i<bytes.length;i++)c=table[(c^bytes[i])&255]^(c>>>8);return c}
+  async function checksumBlob(blob){let c=0xffffffff;for(let offset=0;offset<blob.size;offset+=1024*1024){c=crcUpdate(c,new Uint8Array(await blob.slice(offset,offset+1024*1024).arrayBuffer()));if(offset%(16*1024*1024)===0)await new Promise(r=>setTimeout(r,0))}return(c^0xffffffff)>>>0}
   const dataView=n=>new DataView(new ArrayBuffer(n));
   const put=(d,o,v)=>d.setUint32(o,v,true),word=(d,o,v)=>d.setUint16(o,v,true);
   const safeName=name=>typeof name==='string'&&name.length<=300&&!name.includes('\\')&&!name.startsWith('/')&&!name.split('/').some(x=>!x||x==='.'||x==='..');
@@ -13,8 +14,8 @@
     for(const [name,value] of entries){
       if(!safeName(name)||seen.has(name))throw Error('无效或重复备份路径');seen.add(name);
       const n=enc.encode(name),blob=value instanceof Blob?value:new Blob([value]),size=blob.size;
-      if(offset+size>LIMIT)throw Error('备份超过 512 MB，请分批选择资源');
-      const bytes=new Uint8Array(await blob.arrayBuffer()),checksum=crc(bytes);
+      if(offset+30+n.length+size+centralSize+46+n.length+22>LIMIT)throw Error('备份超过 2 GB，请分批备份资源。');
+      const checksum=await checksumBlob(blob);
       const l=dataView(30),c=dataView(46);
       put(l,0,0x04034b50);word(l,4,20);word(l,6,2048);put(l,14,checksum);put(l,18,size);put(l,22,size);word(l,26,n.length);
       put(c,0,0x02014b50);word(c,4,20);word(c,6,20);word(c,8,2048);put(c,16,checksum);put(c,20,size);put(c,24,size);word(c,28,n.length);put(c,42,offset);
@@ -24,7 +25,7 @@
     return new Blob([...parts,...central,eof.buffer],{type:'application/zip'});
   }
   async function read(blob){
-    if(blob.size>LIMIT||blob.size<22)throw Error('ZIP 体积无效或超过 512 MB');
+    if(blob.size>LIMIT||blob.size<22)throw Error('ZIP 体积无效或超过 2 GB');
     const tail=new Uint8Array(await blob.slice(Math.max(0,blob.size-65557)).arrayBuffer());
     const t=new DataView(tail.buffer);let e=tail.length-22;
     while(e>=0&&(t.getUint32(e,true)!==0x06054b50||e+22+t.getUint16(e+20,true)!==tail.length))e--;
@@ -47,15 +48,18 @@
       if(d.getUint32(0,true)!==0x04034b50)throw Error('ZIP 局部头无效');
       const from=x.offset+30+d.getUint16(26,true)+d.getUint16(28,true);
       if(from+x.compressed>start)throw Error('ZIP 数据越界');
-      let stream=blob.slice(from,from+x.compressed).stream();
-      if(x.method===8)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'));
-      const reader=stream.getReader(),chunks=[];let size=0;
-      try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.length;if(size>x.size||size>LIMIT)throw Error('ZIP 解压超限');chunks.push(r.value)}}finally{await reader.cancel().catch(()=>{})}
-      const bytes=new Uint8Array(size);let i=0;for(const part of chunks){bytes.set(part,i);i+=part.length}
-      if(size!==x.size||crc(bytes)!==x.checksum)throw Error('ZIP 文件完整性校验失败：'+name);
-      return new Blob([bytes]);
+      const raw=blob.slice(from,from+x.compressed);
+      if(x.method===0){
+        if(raw.size!==x.size||await checksumBlob(raw)!==x.checksum)throw Error('ZIP 文件完整性校验失败：'+name);
+        return raw;
+      }
+      let stream=raw.stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      const reader=stream.getReader(),parts=[];let size=0,crc=0xffffffff;
+      try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.length;if(size>x.size||size>LIMIT)throw Error('ZIP 解压超限');crc=crcUpdate(crc,r.value);parts.push(r.value)}}finally{await reader.cancel().catch(()=>{})}
+      if(size!==x.size||((crc^0xffffffff)>>>0)!==x.checksum)throw Error('ZIP 文件完整性校验失败：'+name);
+      return new Blob(parts);
     }
     return {names:[...entries.keys()],get};
   }
-  window.VioletZip={write,read};
+  window.VioletZip={write,read,limit:LIMIT};
 })();

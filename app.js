@@ -4,7 +4,7 @@ const KEY='violets-storybook-v1';
 // survive a reload even if the main collection data is too large to save.
 const ACTIVE_THEME_KEY='violets-storybook-active-theme-v1';
 const seed={settings:{layout:'cover',autoPlay:false,loop:true,preview:'manual',fontSize:17,lineHeight:1.95,bodyFont:'Georgia',signature:'Violet196'},series:[{id:'ser-hogwarts',name:'霍格沃茨日常',themeId:''},{id:'ser-finn',name:'小狐狸的故事',themeId:''}],characters:[{id:'char-fin',name:'芬利·奥格尔维',description:'格拉斯哥的小狐狸',storyIds:[]}],stories:[{id:'story-welcome',title:'欢迎来到 Violet 的故事宇宙',seriesId:'ser-hogwarts',characterIds:['char-fin'],summary:'这是你的私人故事收藏馆。你可以导入自己的番外、整理角色与系列，并为每个故事安排专属配乐。',tags:['收藏馆指南','示例'],raw:'欢迎来到 Violet\'s Storybook！\n\n这里是一个本地原型示例。你可以通过右上角的 + 导入自己的番外。\n\n**提示：** 当前版本是功能原型，不是已编译的 Android APK。',body:'欢迎来到 Violet\'s Storybook！\n\n这里是一个本地原型示例。你可以通过右上角的 + 导入自己的番外。\n\n**提示：** 当前版本是功能原型，不是已编译的 Android APK。',createdAt:Date.now(),updatedAt:Date.now(),readProgress:0,cover:'',history:[],music:{mode:'fixed',playlistId:'',trackIds:[],loop:'list',disabled:false}}],tracks:[],playlists:[{id:'pl-rain',name:'雨夜氛围',description:'适合雨夜、独处与未寄出的信',trackIds:[]},{id:'pl-letters',name:'未寄出的信',description:'温柔、遗憾与克制的思念',trackIds:[]},{id:'pl-hogwarts',name:'霍格沃茨日常',description:'学院、魔法与古典氛围',trackIds:[]}],themes:[{id:'theme-default',name:'月光纸页',type:'combined',css:':root {\n  --paper: #fbf8f1;\n  --ink: #26394e;\n  --gold: #c6a45c;\n  --lav: #b19ad9;\n}\n.story-title { font-family: Georgia, serif; }\n.story-header { text-align: center; }',active:true}],activePage:'home',activeStoryId:'story-welcome',player:{trackId:'',playlistId:'',storyId:'',isPlaying:false,position:0}};
-let state;try{state=JSON.parse(localStorage.getItem(KEY))||structuredClone(seed)}catch{state=structuredClone(seed)}
+let state=window.violetInitialCollection||structuredClone(seed);delete window.violetInitialCollection;
 let currentPage='home',readerId=null,editingId=null,selectedFileText='',selectedAudioUrl='',audioObjectUrl='',audio=new Audio(),dragTrackId=null,toastTimer,readerProgressTimer=null;
 const PLAYER_DOCK_KEY=KEY+'-player-dock-v1';
 let playerFabWasDragged=false,playerPointerDrag=null;
@@ -16,38 +16,28 @@ const localTrackUrls=new Map();
 // A saved track ID is metadata, not proof the new Audio element has a source.
 let loadedAudioTrack=null,audioPlayRequest=0;
 const titles={home:'给故事一个温柔的家',stories:'每一篇故事，都值得被珍藏',characters:'那些住进故事里的人',series:'为不同的故事宇宙建立秩序',music:'让每个故事拥有自己的旋律',themes:'设计属于你的阅读世界',settings:'让收藏安心留在身边'};
-function stateForStorage(source=state){
-  // Keep media bytes in IndexedDB, never in localStorage. Also strip stale
-  // File references and blob: URLs left by older versions of this app.
-  const assets=Object.assign(Object.create(null),source.coverAssets||{});
-  const refs=new Map(Object.entries(assets).map(([id,value])=>[value,id]));
-  const pack=entry=>{
-    const value=entry.coverUrl||entry.cover||'';
-    if(!/^data:image\/(?:jpeg|png|gif|webp|avif);base64,/i.test(value))return entry;
-    let id=refs.get(value);
-    if(!id){id=uid('cover');assets[id]=value;refs.set(value,id)}
-    return {...entry,cover:'cover-ref:'+id,coverUrl:''};
-  };
-  return {
-    ...source,coverAssets:assets,stories:(source.stories||[]).map(pack),books:(source.books||[]).map(pack),
-    tracks:(source.tracks||[]).map(track=>{
-      const {file,blobUrl,...metadata}=track;
-      return metadata;
-    })
-  };
+function stateForStorage(source=state){return VioletCollection.pack(source)}
+let lastStorageError='';
+function storageError(e){
+  console.error('收藏数据保存失败：',e);
+  lastStorageError=e?.name==='QuotaExceededError'?'本地存储空间不足。原有收藏未被覆盖，请先导出完整备份并检查设备空间。':(e?.message||'收藏数据保存失败，原有收藏未被覆盖。');
+  toast(lastStorageError);
 }
-function persist(msg='已自动保存'){
-  try{
-    localStorage.setItem(KEY,JSON.stringify(stateForStorage()));
-    if(msg)toast(msg);
-    return true;
-  }catch(e){
-    console.error('收藏数据保存失败：',e);
-    toast('本地收藏数据保存失败，请导出备份并检查设备存储空间。');
-    return false;
+function adoptPacked(source,packed){
+  source.coverAssets=packed.coverAssets;
+  for(const kind of ['stories','books'])for(let i=0;i<(source[kind]||[]).length;i++){
+    const row=source[kind][i],copy=packed[kind][i];
+    if(copy?.id===row.id&&/^data:image\//i.test(row.coverUrl||row.cover||'')){row.cover=copy.cover;row.coverUrl=copy.coverUrl}
   }
 }
-
+function persist(msg='已自动保存'){
+  try{const packed=stateForStorage();VioletCollection.saveSync(packed);adoptPacked(state,packed);lastStorageError='';if(msg)toast(msg);return true}
+  catch(e){storageError(e);return false}
+}
+async function persistLarge(msg='已自动保存'){
+  try{const packed=stateForStorage();await VioletCollection.save(packed);adoptPacked(state,packed);lastStorageError='';if(msg)toast(msg);return true}
+  catch(e){storageError(e);return false}
+}
 // Local audio bytes are stored in IndexedDB so they survive page reloads and
 // app restarts. localStorage is reserved for lightweight library metadata.
 function openMediaDB(){
@@ -414,21 +404,59 @@ async function resolveFormCover(form,entry=null){
   // Only replace this entry's two fields; shared coverAssets are never deleted here.
   return {cover,coverUrl:/^https?:\/\//i.test(cover)?cover:''};
 }
-function imageFileToDataURL(file,maxSide=1200,quality=.82){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(new Error('读取封面图片失败。'));reader.onload=()=>{const img=new Image();img.onerror=()=>reject(new Error('无法解码这张封面图片。'));img.onload=()=>{const scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight));const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));const ctx=canvas.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);try{resolve(canvas.toDataURL('image/jpeg',quality))}catch(e){reject(new Error('封面图片无法压缩保存，可能是图片格式或尺寸不受支持。'))}};img.src=reader.result};reader.readAsDataURL(file)})}
-function openStory(){selectedFileText='';$('#storyForm').reset();ensureStoryCoverFields($('#storyForm'));fillReusableCovers($('#storyForm'));$('#storySeries').innerHTML='<option value="">未分类</option>'+state.series.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');$('#pastePane').hidden=false;$('#filePane').hidden=true;$$('[data-import-tab]').forEach(b=>b.classList.toggle('active',b.dataset.importTab==='paste'));$('#storyDialog').showModal()}
+function imageFileToDataURL(file,maxSide=1200,quality=.82){return new Promise((resolve,reject)=>{
+  let url='',timer,img,settled=false;
+  const finish=(err,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(img){img.onload=img.onerror=null}if(url)URL.revokeObjectURL(url);err?reject(err):resolve(value)};
+  try{
+    if(!file?.size)throw Error('没有可读取的封面图片。');
+    img=new Image();url=URL.createObjectURL(file);timer=setTimeout(()=>finish(Error('图片处理超时，请重试或选择较小的图片。')),20000);
+    img.onerror=()=>finish(Error('无法解码这张封面图片，请尝试其他格式。'));
+    img.onload=()=>{try{
+      if(!img.naturalWidth||!img.naturalHeight)throw Error('图片尺寸无效。');
+      const scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight)),canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+      const ctx=canvas.getContext('2d');if(!ctx)throw Error('浏览器暂时无法创建图片处理环境，请重试。');
+      ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+      const value=canvas.toDataURL('image/jpeg',quality);if(!/^data:image\/jpeg;base64,./i.test(value))throw Error('图片压缩结果无效。');
+      finish(null,value);
+    }catch(e){finish(Error('封面图片处理失败：'+(e.message||e.name)))}};
+    img.src=url;
+  }catch(e){finish(Error('封面图片读取失败：'+(e.message||e.name)))}
+})}
+const formSaveLocks=new WeakSet();
+function formSave(form){
+  if(formSaveLocks.has(form))return null;formSaveLocks.add(form);
+  const dialog=form.closest('dialog'),actions=form.querySelector('.modal-actions');
+  let status=form.querySelector('[data-save-status]');
+  if(!status){status=document.createElement('p');status.className='muted';status.dataset.saveStatus='';status.setAttribute('role','status');actions?.before(status)}
+  const controls=[...form.querySelectorAll('input,textarea,select,button')].filter(el=>!el.disabled),close=dialog?.querySelector('.modal-head button');
+  if(close&&!controls.includes(close)&&!close.disabled)controls.push(close);
+  const submit=form.querySelector('button[type=submit],button.primary:not([type])'),original=submit?.textContent;
+  const block=e=>e.preventDefault();dialog?.addEventListener('cancel',block);
+  controls.forEach(el=>el.disabled=true);form.setAttribute('aria-busy','true');
+  const show=(message,error=false)=>{status.textContent=message;status.setAttribute('role',error?'alert':'status');if(submit&&!error)submit.textContent=message};
+  const finish=()=>{controls.forEach(el=>el.disabled=false);if(submit)submit.textContent=original;form.removeAttribute('aria-busy');dialog?.removeEventListener('cancel',block);formSaveLocks.delete(form)};
+  show(form.elements.coverFile?.files?.length?'正在处理封面…':'正在保存…');
+  return {show,error:message=>show(message,true),finish};
+}
+function openStory(){$('#storyForm [data-save-status]')?.remove();selectedFileText='';$('#storyForm').reset();ensureStoryCoverFields($('#storyForm'));fillReusableCovers($('#storyForm'));$('#storySeries').innerHTML='<option value="">未分类</option>'+state.series.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');$('#pastePane').hidden=false;$('#filePane').hidden=true;$$('[data-import-tab]').forEach(b=>b.classList.toggle('active',b.dataset.importTab==='paste'));$('#storyDialog').showModal()}
 $$('[data-import-tab]').forEach(b=>b.addEventListener('click',()=>{const file=b.dataset.importTab==='file';$('#pastePane').hidden=file;$('#filePane').hidden=!file;$$('[data-import-tab]').forEach(x=>x.classList.toggle('active',x===b))}));$('#storyFile').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;selectedFileText=await f.text();$('#storyForm').elements.body.value=selectedFileText;toast(`已读取 ${f.name}，保存时保留原始内容。`)});
 $('#storyForm').addEventListener('submit',async e=>{
   e.preventDefault();const f=e.currentTarget;if(!f.reportValidity())return;
   const fd=new FormData(f),body=String(fd.get('body')||selectedFileText||''),title=String(fd.get('title')||'').trim();
   if(!title){toast('请填写番外标题');return}
+  const task=formSave(f);if(!task)return;
+  try{
   let cover='',coverUrl='';
-  try{({cover,coverUrl}=await resolveFormCover(f))}catch(error){toast(error.message||'封面图片处理失败');return}
+  try{({cover,coverUrl}=await resolveFormCover(f))}catch(error){task.error(error.message||'封面图片处理失败');return}
   const st={id:uid('story'),title,seriesId:String(fd.get('seriesId')||''),characterIds:[],summary:String(fd.get('summary')||'').trim(),tags:String(fd.get('tags')||'').split(/[,，]/).map(s=>s.trim()).filter(Boolean),raw:selectedFileText||body,body,createdAt:Date.now(),updatedAt:Date.now(),readProgress:0,cover,coverUrl,history:[],music:{mode:'fixed',playlistId:'',trackIds:[],loop:'list',disabled:false}};
   const previousStories=state.stories.slice(),previousCharacters=state.characters.slice(),previousActiveStoryId=state.activeStoryId;
   String(fd.get('characters')||'').split(/[,，]/).map(x=>x.trim()).filter(Boolean).forEach(name=>{let c=state.characters.find(c=>c.name===name);if(!c){c={id:uid('char'),name,description:'',storyIds:[]};state.characters.push(c)}st.characterIds.push(c.id)});
   state.stories=[st,...state.stories];state.activeStoryId=st.id;
-  if(!persist(null)){state.stories=previousStories;state.characters=previousCharacters;state.activeStoryId=previousActiveStoryId;return}
+  task.show('正在保存…');
+  if(!await persistLarge(null)){state.stories=previousStories;state.characters=previousCharacters;state.activeStoryId=previousActiveStoryId;task.error(lastStorageError);return}
   toast('番外已收藏');$('#storyDialog').close();go('stories');
+  }catch(error){task.error(error.message||'保存失败，请重试。')}finally{task.finish()}
 });
 function renderInlineMarkdown(text){
   const tokens=[];
@@ -684,7 +712,7 @@ $('#markRead').onclick=()=>{
   paintStoryProgress(st);flushStoryReading();if(!storyProgressSession?.dirty)toast('已标记读完');
 };
 $('#readerSource').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);$('#sourceTitle').textContent='原始内容';$('#sourceText').hidden=false;$('#originalRendered').hidden=true;$('#sourceText').textContent=st?.raw??st?.body??'';$('#sourceDialog').showModal()};$('#closeSource').onclick=()=>$('#sourceDialog').close();$('#readerEdit').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(st)openEdit(st)};$('#readerMusic').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(st)openAssociation(st)};
-function openEdit(st){editingId=st.id;const f=$('#editForm');ensureStoryCoverFields(f);fillReusableCovers(f,st.id);if(!f.querySelector('[name="summary"]')){const label=document.createElement('label');label.innerHTML='简介（可选）<textarea name="summary" rows="2"></textarea>';f.insertBefore(label,f.querySelector('[name="body"]')?.closest('label')||f.querySelector('.modal-actions')||null)}f.elements.title.value=st.title;f.elements.body.value=st.body;f.querySelector('[name="summary"]').value=st.summary||'';f.elements.tags.value=(st.tags||[]).join(', ');
+function openEdit(st){$('#editForm [data-save-status]')?.remove();editingId=st.id;const f=$('#editForm');ensureStoryCoverFields(f);fillReusableCovers(f,st.id);if(!f.querySelector('[name="summary"]')){const label=document.createElement('label');label.innerHTML='简介（可选）<textarea name="summary" rows="2"></textarea>';f.insertBefore(label,f.querySelector('[name="body"]')?.closest('label')||f.querySelector('.modal-actions')||null)}f.elements.title.value=st.title;f.elements.body.value=st.body;f.querySelector('[name="summary"]').value=st.summary||'';f.elements.tags.value=(st.tags||[]).join(', ');
   // Each story owns its own characterIds. Always overwrite the reused edit field
   // with this story's actual characters, including clearing it when there are none.
   const characterInput=f.querySelector('[name="characters"]');
@@ -696,8 +724,10 @@ $('#saveEdit').addEventListener('click',async e=>{
   e.preventDefault();const st=state.stories.find(s=>s.id===editingId);if(!st)return;
   const index=state.stories.findIndex(s=>s.id===editingId),previous=structuredClone(st),previousCharacters=state.characters.slice(),f=$('#editForm');
   const title=f.elements.title.value.trim();if(!title){toast('请填写番外标题');f.elements.title.focus();return}
+  const task=formSave(f);if(!task)return;
+  try{
   let nextCover='',nextCoverUrl='';
-  try{({cover:nextCover,coverUrl:nextCoverUrl}=await resolveFormCover(f,st))}catch(error){toast(error.message||'封面图片处理失败');return}
+  try{({cover:nextCover,coverUrl:nextCoverUrl}=await resolveFormCover(f,st))}catch(error){task.error(error.message||'封面图片处理失败');return}
   // Resolve names to stable character IDs before persisting this particular story.
   // Reuse existing character records; create a record only for a genuinely new name.
   // A removed name is unlinked from this story, never deleted from other stories.
@@ -717,9 +747,11 @@ $('#saveEdit').addEventListener('click',async e=>{
   }
   st.history=[...(st.history||[]),{title:st.title,body:st.body,updatedAt:st.updatedAt}].slice(-1);
   st.title=title;st.body=f.elements.body.value;st.raw=previous.raw??previous.body;st.summary=f.querySelector('[name="summary"]')?.value.trim()||'';st.tags=String(f.elements.tags.value||'').split(/[,，]/).map(tag=>tag.trim()).filter(Boolean);st.seriesId=f.elements.seriesId.value;st.themeId=f.elements.themeId.value||'';st.cover=nextCover;st.coverUrl=nextCoverUrl;st.updatedAt=Date.now();
-  if(!persist(null)){state.stories[index]=previous;state.characters=previousCharacters;return}
+  task.show('正在保存…');
+  if(!await persistLarge(null)){Object.assign(st,previous);state.characters=previousCharacters;task.error(lastStorageError);return}
   try{localStorage.removeItem(KEY+'-draft-'+editingId)}catch{}
   toast('修改已保存；上一版本已备份');$('#editDialog').close();render();if($('#readerDialog').open)openReader(st);
+  }catch(error){task.error(error.message||'保存失败，请重试。')}finally{task.finish()}
 });
 function openAssociation(st){$('#associationStoryName').textContent=st.title;$('#associationPlaylist').innerHTML='<option value="">不关联歌单</option>'+state.playlists.map(p=>`<option value="${p.id}" ${p.id===st.music?.playlistId?'selected':''}>${esc(p.name)}</option>`).join('');const f=$('#associationForm');f.elements.mode.value=st.music?.mode||'fixed';f.elements.loop.value=st.music?.loop||'list';f.dataset.storyId=st.id;$('#associationDialog').showModal()}
 $('#associationForm').addEventListener('submit',e=>{e.preventDefault();const f=e.currentTarget,st=state.stories.find(s=>s.id===f.dataset.storyId);if(!st)return;const pl=state.playlists.find(p=>p.id===f.elements.playlistId.value);st.music={...(st.music||{}),mode:f.elements.mode.value,playlistId:pl?.id||'',trackIds:f.elements.mode.value==='fixed'?[...(pl?.trackIds||[])]:[],loop:f.elements.loop.value,disabled:!pl};persist('番外配乐设置已保存');$('#associationDialog').close();render()});
@@ -1085,9 +1117,8 @@ function download(name,blob){const a=document.createElement('a');a.href=URL.crea
       ?{...track,audioStored:localAudioIds.has(String(track.id))}
       :track);
     const keepAudioIds=nextState.tracks.filter(track=>track.kind==='file').map(track=>track.id);
-    const serialized=JSON.stringify(stateForStorage(nextState));
-    // Only update the in-memory state after localStorage accepts the complete backup.
-    localStorage.setItem(KEY,serialized);
+    const packed=stateForStorage(nextState);
+    await VioletCollection.save(packed);adoptPacked(nextState,packed);
     audio.pause();audio.removeAttribute('src');audio.load();
     localTrackUrls.forEach(objectUrl=>URL.revokeObjectURL(objectUrl));localTrackUrls.clear();
     state=nextState;
@@ -1133,7 +1164,7 @@ document.addEventListener('click',function(event){
   if(dialog.id==='readerDialog')flushStoryReading(true);
   dialog.close(closeButton.id==='readerDone'?'return':'cancel');
 },true);
-bindActionButtons();getActiveTheme();installModalControlProtection();installReaderPlayerFeatures();render();applyActiveTheme();void initializePersistentAudio();
+bindActionButtons();getActiveTheme();installModalControlProtection();installReaderPlayerFeatures();render();applyActiveTheme();void initializePersistentAudio();if(VioletCollection.warning)setTimeout(()=>toast(VioletCollection.warning),1000);
 
 /* ============================================================================
  * Violet's Storybook 1105 — additive enhancements, 2026-11-05
@@ -1331,7 +1362,7 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
         else{toast('请先选择一张本地头像图片');return}
       }
       character.avatar=nextAvatar;character.avatarStoryId=nextStoryId;
-      if(!persist(null)){
+      if(!await persistLarge(null)){
         character.avatar=oldAvatar;character.avatarStoryId=oldStoryId;
         return;
       }
@@ -1385,7 +1416,7 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
         else{toast('请先选择本地图片');return}
       }
       series.avatar=nextAvatar;series.avatarStoryId=nextStoryId;
-      if(!persist(null)){series.avatar=oldAvatar;series.avatarStoryId=oldStoryId;return}
+      if(!await persistLarge(null)){series.avatar=oldAvatar;series.avatarStoryId=oldStoryId;return}
       dlg.close();toast('故事系列头像已保存');render();
     });
   }

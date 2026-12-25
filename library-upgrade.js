@@ -2,7 +2,7 @@
 (()=>{
 'use strict';
 const DB='violet-storybook-books-v1', RICH=KEY+'-rich-chat-v1', DRAFT=KEY+'-draft-';
-const MAX_LINE=8*1024*1024, MAX_IMPORT=256*1024*1024;
+const MAX_LINE=8*1024*1024, MAX_IMPORT=1024*1024*1024;
 const dialog=$('#readerDialog'), B=()=>state.books||(state.books=[]), S=()=>state.stars||(state.stars=[]);
 let dbPromise,session=null,job=0,activeWorker=null,importBusy=false,backupBusy=false,bookListSeq=0;
 const bytes=x=>new TextEncoder().encode(typeof x==='string'?x:JSON.stringify(x)).length;
@@ -170,8 +170,8 @@ function modal(id,title,markup){
 }
 function msgError(error){console.error(error);toast(error?.message||'操作失败，未修改原有收藏。')}
 async function stageBook(file,opts,progress){
-  if(!/\.jsonl$/i.test(file.name)||file.size>MAX_IMPORT||!file.size)throw Error('请选择 256 MB 以内的 SillyTavern JSONL 文件。');
-  const id=uid('book'),stats=cleanTagStats(),cleanTags=normalizeCleanTags(opts.cleanTags||[]);let before=[],rows=[],n=0,words=0,seen=0,header={},lastName='';
+  if(!/\.jsonl$/i.test(file.name)||file.size>MAX_IMPORT||!file.size)throw Error('请选择 1 GB 以内的 SillyTavern JSONL 文件。');
+  const id=uid('book'),stats=cleanTagStats(),cleanTags=normalizeCleanTags(opts.cleanTags||[]);let before=[],rows=[],n=0,words=0,seen=0,header={},lastName='',batchChars=0;
   try{
     for await(const [line,raw] of lines(file)){
       if(!raw.trim())continue;
@@ -181,9 +181,9 @@ async function stageBook(file,opts,progress){
       if(typeof m.mes!=='string')throw Error('第 '+line+' 行正文不是文字。');
       seen++;
       const clean=cleanMessage(m,opts.thinking,stats,cleanTags);
-      if(clean.is_user||clean.is_system){before.push(clean);continue}
-      lastName=clean.name||lastName;const row=chapterRow(id,++n,clean,before,opts.thinking);before=[];words+=row.words;rows.push(row);
-      if(rows.length>=48){await writeChapters(rows);rows=[];progress?.(n);await new Promise(r=>setTimeout(r,0))}
+      if(clean.is_user||clean.is_system){before.push(clean);batchChars+=raw.length;continue}
+      lastName=clean.name||lastName;const row=chapterRow(id,++n,clean,before,opts.thinking);before=[];words+=row.words;rows.push(row);batchChars+=raw.length;
+      if(rows.length>=48||batchChars>=4*1024*1024){await writeChapters(rows);rows=[];batchChars=0;progress?.(n);await new Promise(r=>setTimeout(r,0))}
     }
     if(!n)throw Error('没有找到 Char 回复，未创建空藏书。');
     if(rows.length)await writeChapters(rows);
@@ -393,11 +393,11 @@ function bookMenu(b){
 function manageBook(b){
  const d=modal('bookManage','整理藏书',`<form><label>书名<input name="title" required maxlength="160" value="${esc(b.title)}"></label><label>简介<textarea name="summary" rows="3">${esc(b.summary||'')}</textarea></label><label>系列<select name="seriesId"><option value="">未分类</option>${state.series.map(s=>`<option value="${esc(s.id)}" ${b.seriesId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><fieldset class="vl-role-selection"><legend>关联角色</legend><div class="vl-role-options">${state.characters.map(c=>`<label class="vl-role-option"><input type="checkbox" name="characters" value="${esc(c.id)}" ${(b.characterIds||[]).includes(c.id)?'checked':''}><span>${esc(c.name)}</span></label>`).join('')||'<span class="muted">请先在角色档案中新建角色</span>'}</div></fieldset><label>标签<input name="tags" value="${esc((b.tags||[]).join('，'))}"></label><label>阅读主题<select name="themeId"><option value="">继承系列 / 全局</option>${state.themes.map(t=>`<option value="${esc(t.id)}" ${b.themeId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><label>配乐歌单<select name="playlistId"><option value="">保持当前音乐</option>${state.playlists.map(p=>`<option value="${esc(p.id)}" ${b.playlistId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><div class="modal-actions"><button type="button" class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button><button class="button primary" type="submit">保存</button></div></form>`);
  const f=d.querySelector('form');ensureStoryCoverFields(f);fillReusableCovers(f,b.id);
- f.onsubmit=async e=>{e.preventDefault();const old=structuredClone(b);
+ f.onsubmit=async e=>{e.preventDefault();const task=formSave(f);if(!task)return;const old=structuredClone(b);
     try{const {cover,coverUrl}=await resolveFormCover(f,b);
       Object.assign(b,{title:f.elements.title.value.trim(),summary:f.elements.summary.value,seriesId:f.elements.seriesId.value,characterIds:[...f.querySelectorAll('[name=characters]:checked')].map(x=>x.value),tags:f.elements.tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),themeId:f.elements.themeId.value,playlistId:f.elements.playlistId.value,cover,coverUrl,updatedAt:Date.now()});
-     if(!persist(null)){Object.assign(b,old);return}d.close();render();toast('藏书已保存');
-   }catch(err){Object.assign(b,old);msgError(err)}
+     task.show('正在保存…');if(!await persistLarge(null)){Object.assign(b,old);task.error(lastStorageError);return}d.close();render();toast('藏书已保存');
+   }catch(err){Object.assign(b,old);task.error(err.message||'保存失败，请重试。')}finally{task.finish()}
  };
 }
 async function deleteBook(b){
@@ -758,14 +758,14 @@ async function exportFull(options={}){
  for(const t of packed.tracks||[]){if(t.kind!=='file')continue;const record=await getAudioRecord(t.id);if(!record?.blob){manifest.media.push({id:t.id,missing:true});continue}
    const path='audio/'+t.id+'.bin';manifest.media.push({id:t.id,path,name:record.name,type:record.type,size:record.blob.size});entries.push([path,record.blob])}
  for(const b of packed.books||[]){
-   const path='books/'+b.id+'.jsonl',chunks=[];for(let i=1;i<=b.chapterCount;i++){const row=await chapter(b.id,i);if(!row)throw Error('藏书章节缺失：'+b.title+' 第 '+i+' 章，未生成不完整备份');chunks.push(JSON.stringify({...row,bookId:b.id})+'\n')}
+   const path='books/'+b.id+'.jsonl',chunks=[];let texts=[],chars=0;for(let i=1;i<=b.chapterCount;i++){const row=await chapter(b.id,i);if(!row)throw Error('藏书章节缺失：'+b.title+' 第 '+i+' 章，未生成不完整备份');const line=JSON.stringify({...row,bookId:b.id})+'\n';texts.push(line);chars+=line.length;if(texts.length>=24||chars>=4*1024*1024){chunks.push(new Blob(texts));texts=[];chars=0}}if(texts.length)chunks.push(new Blob(texts));
    entries.push([path,new Blob(chunks,{type:'application/jsonl'})]);manifest.books.push({id:b.id,path,count:b.chapterCount});
  }
  entries.push(['manifest.json',JSON.stringify(manifest)]);
  const zip=await VioletZip.write(entries);if(localStorage.getItem(KEY)!==original)throw Error('备份期间收藏发生变化，请重试以获得一致备份。');return {zip,missing:manifest.media.filter(x=>x.missing).length};
 }
 function backupDialog(){
- const d=modal('fullBackup','完整 ZIP 备份',`<form><label class="vl-check"><input type="checkbox" name="history" checked> 包含历史版本</label><label class="vl-check"><input type="checkbox" name="drafts" checked> 包含未保存草稿</label><p class="muted">包含番外、藏书、摘星、封面、已保存音频、主题及美化互动。外部直链只保存链接。ZIP 上限 512 MB。</p><p role="status" id="vlBackupStatus"></p><div class="modal-actions"><button class="button primary">导出 ZIP</button></div></form>`);
+ const d=modal('fullBackup','完整 ZIP 备份',`<form><label class="vl-check"><input type="checkbox" name="history" checked> 包含历史版本</label><label class="vl-check"><input type="checkbox" name="drafts" checked> 包含未保存草稿</label><p class="muted">包含番外、藏书、摘星、封面、已保存音频、主题及美化互动。外部直链只保存链接。ZIP 上限 2 GB。</p><p role="status" id="vlBackupStatus"></p><div class="modal-actions"><button class="button primary">导出 ZIP</button></div></form>`);
  d.querySelector('form').onsubmit=async e=>{e.preventDefault();if(backupBusy)return;backupBusy=true;const f=e.currentTarget,b=f.querySelector('button');b.disabled=true;d.querySelector('#vlBackupStatus').textContent='正在打包，请勿关闭页面…';
   try{const result=await exportFull({history:f.elements.history.checked,drafts:f.elements.drafts.checked});download('Violets-Storybook-full-'+new Date().toISOString().slice(0,10)+'.zip',result.zip);d.close();toast('完整 ZIP 已导出'+(result.missing?'；'+result.missing+' 个音频文件已缺失，已标注':'。'))}
   catch(err){msgError(err);d.querySelector('#vlBackupStatus').textContent=err.message}finally{backupBusy=false;b.disabled=false}
@@ -809,9 +809,9 @@ async function restoreArchive(a,mode,cats){
      // Preserve original logical IDs on a fresh device; stage collision replacements under new IDs.
      const alreadyStored=bookBy(item.id)||await chapter(item.id,1);
      const newId=alreadyStored?uid('book'):item.id;ids.set(item.id,newId);book.id=newId;book.originId=originId;stagedBooks.push(newId);
-     const file=await zip.get(item.path);let count=0,batch=[];
+     const file=await zip.get(item.path);let count=0,batch=[],batchChars=0;
      for await(const [,line] of lines(file)){if(!line.trim())continue;const row=JSON.parse(line);if(row.bookId!==item.id||row.number!==++count||!row.message||typeof row.message.mes!=='string'||typeof row.title!=='string'||!Array.isArray(row.before))throw Error('藏书章节数据损坏');
-       row.bookId=newId;batch.push(row);if(batch.length>=48){await writeChapters(batch);batch=[]}}
+       row.bookId=newId;batch.push(row);batchChars+=line.length;if(batch.length>=48||batchChars>=4*1024*1024){await writeChapters(batch);batch=[];batchChars=0}}
      if(batch.length)await writeChapters(batch);if(count!==item.count)throw Error('藏书章节数不符');
    }
    if(cats.music)for(const m of manifest.media){
@@ -862,16 +862,17 @@ async function restoreArchive(a,mode,cats){
    if(replace){const theme=newState.themes.find(t=>t.id===newState.activeThemeId);extras[ACTIVE_THEME_KEY]=JSON.stringify(theme)}
    const beforeMain=localStorage.getItem(KEY);
    if(beforeMain!==initialMain||JSON.stringify(localExtras())!==JSON.stringify(oldExtras))throw Error('恢复期间收藏数据在其他页面发生变化；已取消恢复，请关闭其他页面后重试。');
-   // Commit all synchronous storage writes in one task; roll back every changed slot if quota fails.
-   try{
+   const packed=stateForStorage(newState);let extrasTouched=false;
+   await VioletCollection.save(packed,{beforeCommit(){
+     if(localStorage.getItem(KEY)!==initialMain||JSON.stringify(localExtras())!==JSON.stringify(oldExtras))throw Error('恢复期间收藏发生变化，已取消恢复。');
+     extrasTouched=true;
      if(replace&&zip)for(const k of Object.keys(oldExtras))if(!Object.hasOwn(extras,k))localStorage.removeItem(k);
      for(const [k,v] of Object.entries(extras))localStorage.setItem(k,v);
-     localStorage.setItem(KEY,JSON.stringify(stateForStorage(newState)));
-   }catch(err){
+   },rollback(){
+     if(!extrasTouched)return;
      for(const k of Object.keys(extras))if(!Object.hasOwn(oldExtras,k))localStorage.removeItem(k);
      for(const [k,v] of Object.entries(oldExtras))localStorage.setItem(k,v);
-     if(beforeMain===null)localStorage.removeItem(KEY);else localStorage.setItem(KEY,beforeMain);throw err;
-   }
+   }});adoptPacked(newState,packed);
  }catch(err){for(const id of stagedBooks)await eraseBook(id).catch(console.warn);for(const id of stagedAudio)await deleteAudioRecord(id).catch(console.warn);throw err}
  // Old audio and chapters intentionally survive replacement; never prune them inside import.
  audio.pause();localTrackUrls.forEach(url=>URL.revokeObjectURL(url));localTrackUrls.clear();
@@ -888,16 +889,22 @@ async function storageDialog(){
  const {coverAssets,...without}=packed;walk(without);
  const orphans=Object.keys(coverAssets||{}).filter(k=>!used.has(k));
  const orphanSize=orphans.reduce((sum,id)=>sum+bytes(coverAssets[id]),0);
- let estimate='';try{const e=await navigator.storage.estimate();estimate='浏览器估计本站使用 '+human(e.usage||0)+'；实际空间释放量可能不同。'}catch{}
- const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="cache" ${(cache.size+chapterCache.size)?'':'disabled'}> 本次阅读临时缓存 · ${cache.size+chapterCache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><label><input type="checkbox" name="retiredBooks" ${retiredData.length?'':'disabled'}> 藏书续更后的旧章节数据 · ${retiredData.reduce((n,x)=>n+(x.count||0),0)} 章</label><p class="muted">清理旧章节前请关闭其他收藏馆标签页。草稿与历史删除后不可恢复，不会清除在用藏书或正式收藏。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
- const f=d.querySelector('form');f.onchange=()=>d.querySelector('#vlCleanEstimate').textContent='预计清理 '+human((f.elements.history.checked?historySize:0)+(f.elements.drafts.checked?draftSize:0)+(f.elements.covers.checked?orphanSize:0))+'（不含内存缓存及旧章节数据）';
+ let estimate='',persisted='未知',localBytes=0;try{const e=await navigator.storage.estimate();estimate='浏览器估计本站使用 '+human(e.usage||0)+'；估算可用 '+human(Math.max(0,(e.quota||0)-(e.usage||0)))+'（非保证容量）。';persisted=await navigator.storage.persisted()?'已授权':'未授权'}catch{}
+ for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k?.startsWith(KEY))localBytes+=bytes(localStorage.getItem(k)||'')}
+ const breakdown='收藏索引及设置（localStorage 文本）：'+human(localBytes)+'；持久化存储：'+persisted+'。';
+ const storyBytes=state.stories.reduce((n,s)=>n+bytes(s.body||'')+bytes(s.raw||''),0),imageBytes=Object.values(packed.coverAssets||{}).reduce((n,v)=>n+bytes(v),0)+[...(state.characters||[]),...(state.series||[])].reduce((n,v)=>n+bytes(v.avatar||''),0);
+ const types='番外正文及原文 '+human(storyBytes)+' · 历史 '+human(historySize)+' · 本地图片编码 '+human(imageBytes)+' · 藏书 '+B().reduce((n,b)=>n+b.chapterCount,0)+' 章 · 音乐 '+state.tracks.filter(t=>t.kind==='file').length+' 个本地文件。逻辑大小不等于数据库实际占用。';
+ let oldPayloads=[];try{oldPayloads=await VioletCollection.garbage()}catch{}const garbageSize=oldPayloads.reduce((sum,row)=>sum+row.bytes,0);
+ const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>${esc(breakdown)}</p><p>${esc(types)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="cache" ${(cache.size+chapterCache.size)?'':'disabled'}> 本次阅读临时缓存 · ${cache.size+chapterCache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><label><input type="checkbox" name="retiredBooks" ${retiredData.length?'':'disabled'}> 藏书续更后的旧章节数据 · ${retiredData.reduce((n,x)=>n+(x.count||0),0)} 章</label><label><input type="checkbox" name="payloads" ${oldPayloads.length?'':'disabled'}> 已替换的旧存储副本（超过 24 小时） · ${oldPayloads.length} 项 · ${human(garbageSize)}</label><p class="muted">清理旧章节前请关闭其他收藏馆标签页。草稿与历史删除后不可恢复，不会清除在用藏书或正式收藏。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
+ const f=d.querySelector('form');f.onchange=()=>d.querySelector('#vlCleanEstimate').textContent='预计清理 '+human((f.elements.history.checked?historySize:0)+(f.elements.drafts.checked?draftSize:0)+(f.elements.covers.checked?orphanSize:0)+(f.elements.payloads.checked?garbageSize:0))+'（不含内存缓存及旧章节数据）';
  f.onsubmit=async e=>{e.preventDefault();if(localStorage.getItem(KEY)!==initialMain||JSON.stringify(localExtras())!==JSON.stringify(initialExtras)){d.close();toast('收藏数据已变化，请重新打开清理预览。');return}if(![...f.querySelectorAll('input')].some(x=>x.checked))return toast('请选择要清理的项目');
    if(!confirm('确认删除所选历史、草稿或缓存等数据？清理旧藏书章节前请关闭其他收藏馆标签页，正式收藏不会受影响。'))return;
    const oldStories=state.stories,oldAssets=state.coverAssets,oldDrafts=Object.fromEntries(draftKeys.map(k=>[k,localStorage.getItem(k)]));
    try{if(f.elements.history.checked)state.stories=state.stories.map(s=>({...s,history:[]}));
      if(f.elements.covers.checked){state.coverAssets={...(state.coverAssets||{})};for(const k of orphans)delete state.coverAssets[k]}
      if(f.elements.drafts.checked)draftKeys.forEach(k=>localStorage.removeItem(k));
-     if(!persist(null))throw Error('无法保存清理结果');
+     if(!await persistLarge(null))throw Error(lastStorageError||'无法保存清理结果');
+     if(f.elements.payloads.checked)try{await VioletCollection.cleanGarbage(oldPayloads.map(x=>x.id))}catch(error){console.warn(error);toast('部分旧副本暂未清理，请稍后重试。')}
      if(f.elements.cache.checked){cache.clear();chapterCache.clear()}
      if(f.elements.retiredBooks.checked){const btn=f.querySelector('button[type=submit],button');btn.disabled=true;d.querySelector('.modal-head button').disabled=true;const removed=new Set();for(const entry of retiredData){if(B().some(b=>bookDataId(b)===entry.id))continue;try{await eraseBook(entry.id);removed.add(entry.id)}catch(err){console.warn(err)}}state.retiredBookData=(state.retiredBookData||[]).filter(x=>!removed.has(x.id));persist(null);}
      d.close();render();toast('已清理选择的数据');void storageDialog();
@@ -983,7 +990,7 @@ $('#restoreDraft').onclick=()=>{const draft=localStorage.getItem(DRAFT+editingId
 $('#editUndo').onclick=()=>{if(editSnapshots.length<2)return;editRedo.push(editSnapshots.pop());editText(editSnapshots.at(-1))};
 $('#editRedo').onclick=()=>{if(!editRedo.length)return;const txt=editRedo.pop();editSnapshots.push(txt);editText(txt)};
 $('#restoreHistory').onclick=()=>{const st=state.stories.find(s=>s.id===editingId),v=st?.history?.at(-1);if(!v)return toast('没有上一正式版本');if(!confirm('将上一版本恢复到编辑框？正式内容需要点击保存才会改变。'))return;editSnapshots.push(v.body||'');editRedo=[];editText(v.body||'');$('#editForm').elements.title.value=v.title||st.title};
-$('#clearHistory').onclick=()=>{const st=state.stories.find(s=>s.id===editingId);if(!st?.history?.length)return toast('没有历史版本');if(!confirm('永久清除这篇番外的历史版本？不影响正式正文及原始导入内容。'))return;const prev=st.history;st.history=[];if(!persist(null)){st.history=prev;return}toast('已删除 '+prev.length+' 条历史版本')};
+$('#clearHistory').onclick=async()=>{const st=state.stories.find(s=>s.id===editingId);if(!st?.history?.length)return toast('没有历史版本');if(!confirm('永久清除这篇番外的历史版本？不影响正式正文及原始导入内容。'))return;const prev=st.history;st.history=[];if(!await persistLarge(null)){st.history=prev;return}toast('已删除 '+prev.length+' 条历史版本')};
 $('#readerOriginalView').onclick=()=>{const st=state.stories.find(s=>s.id===readerId);if(!st)return;$('#sourceTitle').textContent='原始渲染';$('#sourceText').hidden=true;$('#originalRendered').hidden=false;$('#originalRendered').innerHTML=bodyHTML({body:st.raw??st.body??''});$('#sourceDialog').showModal()};
 render();
 // Only cache this app's static shell, never private collections.
