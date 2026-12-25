@@ -113,7 +113,9 @@ async function storyCoverProgressRegression(browser,url,viewport){
   const shared=(await saved(localId)).cover;assert(shared.startsWith('cover-ref:'));assert.equal((await saved(copyId)).cover,shared);
   await editStory(copyId);assert.equal(await edit.locator('[name=coverUrl]').inputValue(),'');await preview(edit);
   await edit.locator('[name=summary]').fill('保留共享封面的简介');await saveEdit();assert.equal((await saved(copyId)).cover,shared);
-  await editStory(copyId);await edit.locator('[data-remove-cover]').tap();assert.match(await edit.locator('[data-cover-preview-status]').innerText(),/移除/);await saveEdit();
+  await editStory(copyId);await edit.locator('[data-remove-cover]').tap();assert.match(await edit.locator('[data-cover-preview-status]').innerText(),/移除/);
+  await p.locator('#editDialog [data-close-dialog=editDialog]').last().tap();await p.locator('#editDialog').waitFor({state:'hidden'});assert.equal((await saved(copyId)).cover,shared);
+  await editStory(copyId);await preview(edit);await edit.locator('[data-remove-cover]').tap();await saveEdit();
   assert.equal((await saved(copyId)).cover,'');assert.equal((await saved(copyId)).coverUrl,'');assert.equal((await saved(localId)).cover,shared);
   assert(await p.evaluate(id=>!!JSON.parse(localStorage.getItem(KEY)).coverAssets[id.slice(10)],shared));assert.equal(await card(localId).locator('.story-cover-image').count(),1);
   check('本地/共享图片预览、仅修改简介保留图片、移除不删除原图');
@@ -121,6 +123,14 @@ async function storyCoverProgressRegression(browser,url,viewport){
   await card(urlId).locator('[data-action=read]').tap();const dialog=p.locator('#readerDialog');
   const ratioInfo=await dialog.evaluate(d=>({max:d.scrollHeight-d.clientHeight,bodyMax:document.getElementById('readerBody').scrollHeight-document.getElementById('readerBody').clientHeight}));
   assert(ratioInfo.max>500);assert(ratioInfo.bodyMax<5);assert.equal((await saved(urlId)).readProgress,0);
+  // Real Chromium touch events, rather than only setting the scroll offset.
+  const cdp=await context.newCDPSession(p),box=await dialog.boundingBox();
+  const x=Math.floor(box.x+box.width*.5),y1=Math.floor(box.y+box.height*.78),y2=Math.floor(box.y+box.height*.40);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y:y1}]});
+  for(let k=1;k<=12;k++){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:Math.round(y1+(y2-y1)*k/12)}]});await p.waitForTimeout(23)}
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await cdp.detach();
+  await p.waitForFunction(id=>document.querySelector('#readerDialog').scrollTop>10&&state.stories.find(s=>s.id===id).readProgress>0,urlId,{timeout:10000});
+  await p.waitForTimeout(300);check(viewport.width+'px 真实触屏滑动推动番外进度');
   await dialog.evaluate(d=>{d.scrollTop=Math.round((d.scrollHeight-d.clientHeight)*.28)});
   await p.waitForFunction(id=>{const n=state.stories.find(s=>s.id===id).readProgress;return n>10&&n<65},urlId);
   const first=await p.evaluate(id=>state.stories.find(s=>s.id===id).readProgress,urlId);
@@ -132,6 +142,10 @@ async function storyCoverProgressRegression(browser,url,viewport){
   assert.match(await card(urlId).locator('[data-story-progress]').innerText(),new RegExp(middle+'%'));
   await p.reload();await p.locator('[data-page=stories]').tap();assert.equal((await saved(urlId)).readProgress,middle);
   await card(urlId).locator('[data-action=read]').tap();assert.match(await p.locator('#readProgress').innerText(),new RegExp(middle+'%'));
+  await dialog.evaluate(d=>{d.scrollTop=Math.round((d.scrollHeight-d.clientHeight)*.74)});
+  await p.reload();await p.locator('[data-page=stories]').tap();const afterRefresh=(await saved(urlId)).readProgress;assert(afterRefresh>middle&&afterRefresh<100);
+  check('阅读中直接刷新也会保存最新进度');
+  await card(urlId).locator('[data-action=read]').tap();assert.match(await p.locator('#readProgress').innerText(),new RegExp(afterRefresh+'%'));
   await dialog.evaluate(d=>{d.scrollTop=d.scrollHeight});await p.waitForFunction(id=>state.stories.find(s=>s.id===id).readProgress===100,urlId);
   await p.locator('#readerDone').tap();await dialog.waitFor({state:'hidden'});assert.equal((await saved(urlId)).readProgress,100);
   check(viewport.width+'px 弹窗真实滚动中间进度、回看不退、立即关闭保存、重开及读完');
@@ -142,6 +156,8 @@ async function storyCoverProgressRegression(browser,url,viewport){
   await p.waitForFunction(id=>{const n=state.stories.find(s=>s.id===id).readProgress;return n>=39&&n<=45},localId);
   await p.locator('#markRead').tap();assert.equal((await saved(localId)).readProgress,100);await body.evaluate(el=>{el.style.removeProperty('height');el.style.removeProperty('overflow-y')});await p.locator('#readerDone').tap();
   check('自定义正文内层滚动与手动标记读完');
+  await card(copyId).locator('[data-action=read]').tap();await p.locator('#closeReader').tap();await dialog.waitFor({state:'hidden'});assert.equal((await saved(copyId)).readProgress,0);
+  check('短篇仅打开关闭不自动标记读完，原有已读记录保留');
   // Use the normal import and manage editor for long books, with an independent chapter store.
   await p.locator('[data-page=books]').tap();await p.locator('[data-vl=import]').tap();
   const rows=[{user_name:'U',character_name:'C',chat_metadata:{}},{name:'C',is_user:false,mes:'一章原文，封面测试。'}].map(x=>JSON.stringify(x)).join('\n');
