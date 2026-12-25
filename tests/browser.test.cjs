@@ -21,7 +21,7 @@ async function musicRegression(browser,url,viewport){
   const player=p.locator('#playerPanel'),toggle=player.locator('[data-player=toggle]');
   const playing=async(id)=>p.waitForFunction(id=>state.player.trackId===id&&!audio.paused&&audio.readyState>=2&&audio.currentTime>.12,id,{timeout:10000});
   await p.goto(url);await open();await title.fill('播放回归测试');await choose('本地曲.mp3');await save();
-  const id=await p.evaluate(()=>state.tracks[0].id);
+  const id=await p.evaluate(()=>state.tracks[0].id);assert.equal(await p.evaluate(()=>state.tracks[0].title),'播放回归测试');
   await p.locator('#playerFab').tap();await toggle.tap();await playing(id);
   assert.equal(await toggle.textContent(),'Ⅱ');assert.match(await player.locator('.muted').innerText(),/正在播放/);
   check(viewport.width+'px 触屏首次悬浮播放真实 MP3 解码与时间推进');
@@ -50,8 +50,12 @@ async function musicRegression(browser,url,viewport){
   await form.locator('[name=kind]').selectOption('url');assert.equal(await title.inputValue(),'');
   await title.fill('网络音频测试');await form.locator('[name=url]').fill('https://audio.test/test-tone.mp3');
   await p.route('https://audio.test/test-tone.mp3',r=>r.fulfill({status:200,contentType:'audio/mpeg',body:tone}));
-  await save();const remoteID=await p.evaluate(()=>state.tracks[2].id);await p.locator('[data-action=play-track][data-id="'+remoteID+'"]').tap();await playing(remoteID);
+  await save();const remoteID=await p.evaluate(()=>state.tracks[2].id);
+  if(!await p.locator('#violet-fold-music').isVisible())await p.locator('[data-action=violet-fold-music]').tap();
+  await p.locator('[data-action=play-track][data-id="'+remoteID+'"]').tap();await playing(remoteID);
   check('网络直链正常播放，切换来源不携带自动填入的旧歌名');
+  await p.reload();await p.locator('#playerFab').tap();await toggle.tap();await playing(remoteID);
+  check('刷新后网络直链首次播放也正常');
   await player.locator('[data-player=track]').selectOption(id);await playing(id);
   check('播放器选曲切回本地 MP3 正常');
   await player.locator('[data-player=playlist]').selectOption('pl-rain');
