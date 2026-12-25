@@ -16,7 +16,7 @@ const basePersist=persist;
 persist=function(msg){
  if(!publishingBookUpdate){
    try{const saved=JSON.parse(localStorage.getItem(KEY)||'{}'),current=new Map((saved.books||[]).map(b=>[b.id,b]));
-     if(B().some(b=>current.has(b.id)&&bookDataId(current.get(b.id))!==bookDataId(b))){toast('另一页面已更新藏书，请刷新后再保存。若有未保存文字，请先复制。');return false}
+     if(B().some(b=>current.has(b.id)&&(bookDataId(current.get(b.id))!==bookDataId(b)||!bookSourcePolicyMatches(current.get(b.id),b)))){toast('另一页面已更新藏书或清理设置，请刷新后再保存。若有未保存文字，请先复制。');return false}
    }catch{}
  }
  return basePersist(msg);
@@ -73,6 +73,7 @@ function normalizeCleanTags(input){
  return tags;
 }
 function bookCleanTags(b){try{return normalizeCleanTags(b?.cleanTags||[])}catch{return []}}
+function bookSourcePolicyMatches(a,b){return (a?.thinking||'hide')===(b?.thinking||'hide')&&JSON.stringify(bookCleanTags(a).sort())===JSON.stringify(bookCleanTags(b).sort())}
 function cleanTagStats(){return {cleaned:0,unclosed:0,removedChars:0,fieldsRemoved:0,examples:[]}}
 function stripTaggedBlocks(text,names,stats){
  const value=String(text??''),selected=new Set(names);if(!selected.size||!value.includes('<'))return value;
@@ -116,7 +117,7 @@ function stripTaggedBlocks(text,names,stats){
      if(rest.trim()||stack[stack.length-1]!==name){invalid=true;continue}
      const root=stack[0];stack.pop();
      if(!stack.length){if(invalid)addInvalid();else removed(start,end,root);invalid=false}
-   }else if(self){if(!stack.length)removed(m.index,end,name)}
+   }else if(self){continue}
    else{if(!stack.length){start=m.index;invalid=false}stack.push(name)}
  }
  if(stack.length)addInvalid();
@@ -251,7 +252,7 @@ function updateBookDialog(b){
    busy=true;importBusy=true;btn.disabled=true;close.disabled=true;
    try{
      if(!staged){
-       initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount)throw Error('当前藏书在其他页面已更新，请刷新后再试。');status.textContent='正在整理新聊天…';
+       initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount||!bookSourcePolicyMatches(saved,b))throw Error('当前藏书在其他页面已更新，请刷新后再试。');status.textContent='正在整理新聊天…';
        const result=await stageBook(file.files[0],{title:b.title,thinking:b.thinking,cleanTags:bookCleanTags(b),showUser:b.showUser},n=>status.textContent='已整理 '+n+' 章…');staged=result.book;
        diff=await compareBookUpdate(b,staged,n=>status.textContent='已核对原有 '+n+' 章…');
        if(!diff.added&&!diff.changed&&!diff.tailChanged){await cleanup();status.textContent='内容完全相同，无需更新。';return}
@@ -314,11 +315,11 @@ function slimBookDialog(b){
        const tags=readSlimTags(f,existing),mode=f.elements.removeThinking?.checked?'remove':b.thinking;
        if(!tags.length&&mode===b.thinking)throw Error('请选择或填写要清理的标签。');
        initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);
-       if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount)throw Error('藏书在其他页面已变化，请刷新后再试。');
+       if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount||!bookSourcePolicyMatches(saved,b))throw Error('藏书在其他页面已变化，请刷新后再试。');
        status.textContent='正在扫描原始章节…';fields.forEach(x=>x.disabled=true);
        staged=await stageSlimBook(b,mode,tags,n=>status.textContent='已检查 '+n+' / '+b.chapterCount+' 章…');
        const st=staged.stats,examples=st.examples.map(x=>`<pre class="vl-slim-example">${esc(x.text)}${x.truncated?'…':''}</pre>`).join('');
-       preview.innerHTML=`<div class="vl-update-counts"><div><small>受影响章节</small><strong>${staged.changed}</strong></div><div><small>删除区块</small><strong>${st.cleaned}</strong></div><div><small>移除字符</small><strong>${st.removedChars.toLocaleString()}</strong></div></div><p>${esc(slimStatsLabel(st))}</p>${staged.affected.length?`<p class="muted">涉及第 ${staged.affected.join('、')} 章${staged.changed>staged.affected.length?' 等':''}。${staged.tailChanged?'末尾聊天也会清理。':''}</p>`:''}${examples?`<details><summary>待移除的原文片段（节选）</summary>${examples}</details>`:''}<p class="muted">${staged.dataChanged?'清理前的章节版本暂时保留，确认无误后可在「设置与备份 → 安全清理」中释放旧版章节的空间。':'未匹配到可清理的内容；仅保存所选设置供下次更新。'}</p><label class="vl-check"><input type="checkbox" name="acceptSlim" required> 已检查预览，确认清理原始内容</label>`;
+       preview.innerHTML=`<div class="vl-update-counts"><div><small>受影响章节</small><strong>${staged.changed}</strong></div><div><small>删除区块</small><strong>${st.cleaned}</strong></div><div><small>移除字符</small><strong>${st.removedChars.toLocaleString()}</strong></div></div><p>${esc(slimStatsLabel(st))}</p>${staged.affected.length?`<p class="muted">涉及第 ${staged.affected.join('、')} 章${staged.changed>staged.affected.length?' 等':''}。${staged.tailChanged?'末尾聊天也会清理。':''}</p>`:staged.tailChanged?'<p class="muted">末尾聊天会清理。</p>':''}${examples?`<details><summary>待移除的原文片段（节选）</summary>${examples}</details>`:''}<p class="muted">${staged.dataChanged?'清理前的章节版本暂时保留，确认无误后可在「设置与备份 → 安全清理」中释放旧版章节的空间。':'未匹配到可清理的内容；仅保存所选设置供下次更新。'}</p><label class="vl-check"><input type="checkbox" name="acceptSlim" required> 已检查预览，确认清理原始内容</label>`;
        preview.hidden=false;fields.forEach(x=>x.disabled=true);btn.textContent='确认瘦身';status.textContent='预览完成，原书尚未修改。';return;
      }
      if(localStorage.getItem(KEY)!==initialMain||bookBy(b.id)!==b)throw Error('预览期间收藏发生变化，请重新预览。');
