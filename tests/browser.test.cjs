@@ -32,8 +32,12 @@ async function musicRegression(browser,url,viewport){
   await p.waitForFunction(()=>!audio.paused&&audio.currentTime<.9&&audio.currentTime>.05);
   check('单曲循环真实跨越音轨结尾');
   await p.reload();assert.equal(await p.evaluate(()=>audio.getAttribute('src')),null);
+  await context.setOffline(true);
   await p.locator('#playerFab').tap();await toggle.tap();await playing(id);assert.equal(await p.evaluate(()=>audio.loop),true);
+  assert.equal(await p.evaluate(()=>audio.getAttribute('src').startsWith('blob:')),true);
   check('刷新后已有曲目不依赖下一首，首次点击即播放');
+  check('已打开页面断网后仍能从 IndexedDB 播放 MP3');
+  await context.setOffline(false);
   await toggle.tap();await p.waitForFunction(()=>audio.paused);assert.equal(await toggle.textContent(),'▶');const pausedAt=await p.evaluate(()=>audio.currentTime);
   await p.waitForTimeout(180);assert(Math.abs(await p.evaluate(()=>audio.currentTime)-pausedAt)<.05);
   await toggle.tap();await p.waitForFunction(t=>!audio.paused&&audio.currentTime>t+.08,pausedAt);
