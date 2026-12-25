@@ -13,6 +13,8 @@ const MEDIA_DB_NAME='violets-storybook-media-v1';
 const MEDIA_STORE_NAME='audio-files';
 let mediaDbPromise=null;
 const localTrackUrls=new Map();
+// A saved track ID is metadata, not proof the new Audio element has a source.
+let loadedAudioTrack=null,audioPlayRequest=0;
 const titles={home:'给故事一个温柔的家',stories:'每一篇故事，都值得被珍藏',characters:'那些住进故事里的人',series:'为不同的故事宇宙建立秩序',music:'让每个故事拥有自己的旋律',themes:'设计属于你的阅读世界',settings:'让收藏安心留在身边'};
 function stateForStorage(source=state){
   // Keep media bytes in IndexedDB, never in localStorage. Also strip stale
@@ -666,7 +668,27 @@ function editCharacter(c){const name=prompt('角色名称',c?.name||'');if(!name
 function editSeries(s){const name=prompt('故事系列名称',s?.name||'');if(!name?.trim())return;if(s)s.name=name.trim();else state.series.push({id:uid('series'),name:name.trim(),themeId:''});persist('故事系列已保存');render()}
 function editPlaylist(p){const name=prompt('歌单名称',p?.name||'');if(!name?.trim())return;const description=prompt('歌单描述（可选）',p?.description||'')||'';if(p){p.name=name.trim();p.description=description}else state.playlists.push({id:uid('playlist'),name:name.trim(),description,trackIds:[]});persist('歌单已保存');render()}
 function choosePlaylistForTrack(trackId){const names=state.playlists.map((p,i)=>`${i+1}. ${p.name}`).join('\n');const choice=prompt('输入要加入的歌单序号：\n'+names,'1');const p=state.playlists[Number(choice)-1];if(!p)return;p.trackIds=p.trackIds||[];if(!p.trackIds.includes(trackId))p.trackIds.push(trackId);persist('已加入歌单');render()}
-$('#musicForm').elements.kind.addEventListener('change',e=>{const file=e.target.value==='file';$('#musicFileBox').hidden=!file;$('#musicUrlBox').hidden=file});
+const musicForm=$('#musicForm');
+let automaticMusicTitle='';
+function musicTitleFromFile(file){
+  const name=String(file?.name||'').trim();
+  return name.replace(/\.[^.]+$/,'').trim()||name;
+}
+function fillLocalMusicTitle(){
+  const field=musicForm.elements.title;
+  if(field.value.trim()&&field.value!==automaticMusicTitle)return;
+  automaticMusicTitle=musicTitleFromFile($('#audioFile').files[0]);
+  field.value=automaticMusicTitle;
+}
+musicForm.elements.title.addEventListener('input',()=>{automaticMusicTitle=''});
+$('#audioFile').addEventListener('change',()=>{if(musicForm.elements.kind.value==='file')fillLocalMusicTitle()});
+musicForm.elements.kind.addEventListener('change',e=>{
+  const file=e.target.value==='file';
+  $('#musicFileBox').hidden=!file;$('#musicUrlBox').hidden=file;
+  if(file)fillLocalMusicTitle();
+  else{if(musicForm.elements.title.value===automaticMusicTitle)musicForm.elements.title.value='';automaticMusicTitle=''}
+});
+musicForm.addEventListener('reset',()=>{automaticMusicTitle='';$('#musicFileBox').hidden=false;$('#musicUrlBox').hidden=true});
 $('#musicForm').addEventListener('submit',async e=>{
   e.preventDefault();
   const f=e.currentTarget,fd=new FormData(f),kind=fd.get('kind'),file=$('#audioFile').files[0],url=String(fd.get('url')||'').trim();
@@ -701,27 +723,40 @@ async function getTrackUrl(t){
   if(localTrackUrls.has(t.id))return localTrackUrls.get(t.id);
   const record=await getAudioRecord(t.id);
   if(!record?.blob)return '';
+  if(localTrackUrls.has(t.id))return localTrackUrls.get(t.id);
   const objectUrl=URL.createObjectURL(record.blob);
   localTrackUrls.set(t.id,objectUrl);
   return objectUrl;
 }
+function isAudioTrackLoaded(t){
+  return !!t&&loadedAudioTrack===t&&!!audio.getAttribute('src')&&!audio.error
+    &&(t.kind!=='url'||audio.getAttribute('src')===t.url);
+}
 async function playTrack(id,options={}){
   const t=state.tracks.find(track=>track.id===id);if(!t)return;
-  const autoAdvance=options.autoAdvance===true;
+  const request=++audioPlayRequest,autoAdvance=options.autoAdvance===true;
+  const stillCurrent=()=>request===audioPlayRequest&&state.tracks.includes(t);
   let url='';
-  try{url=await getTrackUrl(t)}catch(error){console.error('读取音乐失败：',error);if(!autoAdvance)toast('读取本地音频失败，请关闭并重新打开应用后重试。');return}
+  try{url=await getTrackUrl(t)}catch(error){if(!stillCurrent())return;console.error('读取音乐失败：',error);if(!autoAdvance)toast('读取本地音频失败，请关闭并重新打开应用后重试。');return}
+  if(!stillCurrent())return;
   if(!url){if(!autoAdvance)toast(t.kind==='file'?'这首音乐没有找到已保存的音频文件。它来自旧版本，请重新添加一次。':'请填写有效的音频直链。');return}
-  audio.pause();audio.loop=state.player?.repeatMode==='single';audio.src=url;audio.load();
-  audio.play().then(()=>{
-    state.player={...(state.player||{}),trackId:id,isPlaying:true,position:0};
+  audio.pause();audio.loop=state.player?.repeatMode==='single';audio.src=url;loadedAudioTrack=t;audio.load();
+  state.player={...(state.player||{}),trackId:id,isPlaying:false,position:0};
+  try{
+    await audio.play();
+    if(!stillCurrent())return;
+    state.player={...(state.player||{}),trackId:id,isPlaying:!audio.paused,position:0};
     persist(autoAdvance?null:'开始播放：'+t.title);
-    showPlayer(t,{preserveVisibility:autoAdvance});
-  }).catch(error=>{
+  }catch(error){
+    if(!stillCurrent())return;
+    state.player={...(state.player||{}),isPlaying:false};
+    persist(null);
     console.warn('音频播放未启动：',error);
-    showPlayer(t,{preserveVisibility:autoAdvance});
-    if(!autoAdvance)toast('浏览器可能要求再次点击播放，或该链接不可直接播放。');
-  });
-}function activePlayerTrackList(){
+    if(!autoAdvance)toast(error.name==='NotAllowedError'?'浏览器阻止了播放，请再次点击播放。':'播放未启动，请检查音频文件或网络直链。');
+  }
+  showPlayer(t,{preserveVisibility:autoAdvance});
+}
+function activePlayerTrackList(){
   const playlistId=state.player?.playlistId||'';
   if(!playlistId)return (state.tracks||[]).slice();
   const playlist=(state.playlists||[]).find(item=>item.id===playlistId);
@@ -850,14 +885,21 @@ function showPlayer(t,options={}){
   const playlistOptions=[`<option value="">全部音乐</option>`,...(state.playlists||[]).map(item=>`<option value="${esc(item.id)}" ${item.id===playlistId?'selected':''}>${esc(item.name)}</option>`)].join('');
   const trackOptions=list.length?list.map(track=>`<option value="${esc(track.id)}" ${track.id===current?.id?'selected':''}>${esc(track.title)}</option>`).join(''):'<option value="">这个歌单还没有歌曲</option>';
   const kindLabel=current?(current.kind==='url'?'网络音频':'本地音频'):'尚未选择曲目';
-  const singleLoop=state.player?.repeatMode==='single';
-  p.innerHTML=`<div class="player-panel-head"><h3>${esc(current?.title||'音乐播放器')}</h3><button type="button" class="player-panel-close" data-player="close" aria-label="收起播放器">×</button></div><div class="muted">${esc(kindLabel)}${audio.paused?' · 已暂停':' · 正在播放'}</div><div class="player-panel-selectors"><label>切换歌单<select data-player="playlist">${playlistOptions}</select></label><label>选择曲目<select data-player="track" ${list.length?'':'disabled'}>${trackOptions}</select></label></div><div class="player-controls"><button type="button" data-player="prev" aria-label="上一首">|◀</button><button type="button" class="play" data-player="toggle" aria-label="播放或暂停" ${current?'':'disabled'}>${audio.paused?'▶':'Ⅱ'}</button><button type="button" data-player="next" aria-label="下一首">▶|</button></div><button type="button" class="player-repeat ${singleLoop?'active':''}" data-player="repeat" aria-pressed="${singleLoop?'true':'false'}" ${current?'':'disabled'} title="开启后重复播放当前歌曲">${singleLoop?'单曲循环：开启':'单曲循环：关闭'}</button><input type="range" id="playerSeek" min="0" max="100" value="0" aria-label="播放进度" ${audio.duration?'':'disabled'}><div class="audio-status">${singleLoop?'单曲循环已开启；当前歌曲会重复播放。':'单曲循环已关闭；列表结束后的行为遵循全局循环设置。'} 收起面板不会停止播放。</div>${readerOpen?'<button type="button" class="text-button" id="exitReaderFromPlayer">退出正文，返回收藏馆</button>':''}<button type="button" class="text-button" id="closePlayer">收起播放器</button>`;
+  const singleLoop=state.player?.repeatMode==='single',playing=isAudioTrackLoaded(current)&&!audio.paused;
+  p.innerHTML=`<div class="player-panel-head"><h3>${esc(current?.title||'音乐播放器')}</h3><button type="button" class="player-panel-close" data-player="close" aria-label="收起播放器">×</button></div><div class="muted">${esc(kindLabel)}${playing?' · 正在播放':' · 已暂停'}</div><div class="player-panel-selectors"><label>切换歌单<select data-player="playlist">${playlistOptions}</select></label><label>选择曲目<select data-player="track" ${list.length?'':'disabled'}>${trackOptions}</select></label></div><div class="player-controls"><button type="button" data-player="prev" aria-label="上一首">|◀</button><button type="button" class="play" data-player="toggle" aria-label="播放或暂停" ${current?'':'disabled'}>${playing?'Ⅱ':'▶'}</button><button type="button" data-player="next" aria-label="下一首">▶|</button></div><button type="button" class="player-repeat ${singleLoop?'active':''}" data-player="repeat" aria-pressed="${singleLoop?'true':'false'}" ${current?'':'disabled'} title="开启后重复播放当前歌曲">${singleLoop?'单曲循环：开启':'单曲循环：关闭'}</button><input type="range" id="playerSeek" min="0" max="100" value="0" aria-label="播放进度" ${audio.duration?'':'disabled'}><div class="audio-status">${singleLoop?'单曲循环已开启；当前歌曲会重复播放。':'单曲循环已关闭；列表结束后的行为遵循全局循环设置。'} 收起面板不会停止播放。</div>${readerOpen?'<button type="button" class="text-button" id="exitReaderFromPlayer">退出正文，返回收藏馆</button>':''}<button type="button" class="text-button" id="closePlayer">收起播放器</button>`;
   p.hidden=options.preserveVisibility===true?wasHidden:false;
   p.querySelector('[data-player="close"]').onclick=()=>p.hidden=true;
   p.querySelector('[data-player="toggle"]').onclick=()=>{
     if(!current){toast('请先在音乐馆添加音乐');return}
-    if(audio.paused)audio.play().then(()=>{state.player={...(state.player||{}),trackId:current.id,isPlaying:true};showPlayer(current)}).catch(()=>toast('播放未启动，请再点一次播放。'));
-    else{audio.pause();state.player={...(state.player||{}),isPlaying:false};showPlayer(current)}
+    // Reloads restore the selection, not the Audio object's transient source.
+    // Only resume a source actually loaded for this exact track.
+    if(!isAudioTrackLoaded(current)){void playTrack(current.id);return}
+    const request=++audioPlayRequest;
+    if(audio.paused)audio.play().then(()=>{
+      if(request!==audioPlayRequest||!isAudioTrackLoaded(current))return;
+      state.player={...(state.player||{}),trackId:current.id,isPlaying:!audio.paused};persist(null);showPlayer(current)
+    }).catch(error=>{if(request===audioPlayRequest){state.player={...(state.player||{}),isPlaying:false};showPlayer(current);toast(error.name==='NotAllowedError'?'浏览器阻止了播放，请再次点击播放。':'播放未启动，请检查音频文件或网络直链。')}});
+    else{audio.pause();state.player={...(state.player||{}),isPlaying:false};persist(null);showPlayer(current)}
   };
   p.querySelector('[data-player="prev"]').onclick=()=>stepTrack(-1);
   p.querySelector('[data-player="next"]').onclick=()=>stepTrack(1);
@@ -866,7 +908,7 @@ function showPlayer(t,options={}){
     state.player={...(state.player||{}),playlistId:chosen};
     const tracks=activePlayerTrackList();
     if(tracks.length){persist(null);playTrack(tracks[0].id)}
-    else{audio.pause();state.player={...(state.player||{}),trackId:'',isPlaying:false};persist(null);showPlayer(null);toast('这个歌单还没有歌曲，可以先去音乐馆添加曲目。')}
+    else{++audioPlayRequest;audio.pause();state.player={...(state.player||{}),trackId:'',isPlaying:false};persist(null);showPlayer(null);toast('这个歌单还没有歌曲，可以先去音乐馆添加曲目。')}
   };
   p.querySelector('[data-player="track"]').onchange=event=>{const id=event.target.value;if(id)playTrack(id)};
   p.querySelector('[data-player="repeat"]').onclick=()=>{
@@ -880,8 +922,8 @@ function showPlayer(t,options={}){
   const exitButton=p.querySelector('#exitReaderFromPlayer');if(exitButton)exitButton.onclick=exitReaderFromPlayer;
   p.querySelector('#playerSeek').oninput=event=>{if(audio.duration)audio.currentTime=audio.duration*Number(event.target.value)/100};
   audio.ontimeupdate=()=>{const seek=$('#playerSeek');if(seek&&audio.duration)seek.value=audio.currentTime/audio.duration*100};
-  audio.onplay=()=>{state.player={...(state.player||{}),isPlaying:true};const toggle=p.querySelector('[data-player="toggle"]');if(toggle)toggle.textContent='Ⅱ';const status=p.querySelector('.muted');if(status)status.textContent=`${current?.kind==='url'?'网络音频':'本地音频'} · 正在播放`};
-  audio.onpause=()=>{state.player={...(state.player||{}),isPlaying:false};const toggle=p.querySelector('[data-player="toggle"]');if(toggle)toggle.textContent='▶';const status=p.querySelector('.muted');if(status&&current)status.textContent=`${current.kind==='url'?'网络音频':'本地音频'} · 已暂停`};
+  audio.onplay=()=>{if(!isAudioTrackLoaded(current)||audio.paused)return;state.player={...(state.player||{}),isPlaying:true};const toggle=p.querySelector('[data-player="toggle"]');if(toggle)toggle.textContent='Ⅱ';const status=p.querySelector('.muted');if(status)status.textContent=`${current?.kind==='url'?'网络音频':'本地音频'} · 正在播放`};
+  audio.onpause=()=>{if(!isAudioTrackLoaded(current)||!audio.paused)return;state.player={...(state.player||{}),isPlaying:false};const toggle=p.querySelector('[data-player="toggle"]');if(toggle)toggle.textContent='▶';const status=p.querySelector('.muted');if(status&&current)status.textContent=`${current.kind==='url'?'网络音频':'本地音频'} · 已暂停`};
   audio.loop=state.player?.repeatMode==='single';
   audio.onended=()=>{
     if(state.player?.repeatMode==='single'){
