@@ -21,4 +21,5 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node tests/access.test.cjs
       - run: node tests/capacity.test.cjs
+      - run: node --check music-polish.js && node tests/music-polish.test.cjs
       - run: node tests/browser.test.cjs
