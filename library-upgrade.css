@@ -124,3 +124,18 @@
 .vl-slim-fields input:not([type=checkbox]){max-width:100%;box-sizing:border-box}
 #vlSlimPreview .vl-slim-example{overflow:auto;max-height:130px;padding:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:var(--paper);border:1px solid var(--line)}
 #vlSlimPreview[hidden]{display:none!important}
+
+/* In paged reading, a tall card scrolls within its own page rather than
+   switching the complete chapter to vertical scrolling after rotation. */
+#vlViewport.vl-paged #vlBody img,#vlViewport.vl-paged #vlBody video,
+#vlCurl .vl-curl-copy img,#vlCurl .vl-curl-copy video{
+  max-height:var(--vl-block-height);object-fit:contain
+}
+#vlViewport.vl-paged #vlBody .violet-rich-widget > iframe{
+  max-height:var(--vl-block-height)!important
+}
+#vlViewport.vl-paged #vlBody .vl-scroll-block,#vlCurl .vl-curl-copy .vl-scroll-block{
+  box-sizing:border-box!important;max-height:var(--vl-block-height)!important;
+  overflow:auto!important;break-inside:avoid!important;overscroll-behavior:contain;touch-action:pan-y
+}
+#vlViewport.vl-paged #vlBody table.vl-scroll-block,#vlCurl .vl-curl-copy table.vl-scroll-block{display:block}

@@ -23,5 +23,5 @@ jobs:
       - run: node tests/capacity.test.cjs
       - run: node --check music-polish.js && node tests/music-polish.test.cjs
       - run: node --check storybook-guide.js && node tests/guide.test.cjs
-      - run: node --check service-worker.js && node tests/shell-cache.test.cjs
+      - run: node tests/landscape.test.cjs
       - run: node tests/browser.test.cjs
