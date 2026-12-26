@@ -46,5 +46,19 @@ function ok(name){console.log('PASS',name);cases++}
  wc.self.onmessage({data:{type:'text',nodes:['红色词','未匹配'],rules:[{findRegex:'/红色/g',replaceString:'<span style="color:red">$&</span>'}]}});assert.equal(output.changes.length,1);assert(output.changes[0].parts[1].html.includes('红色'));ok('普通 span 美化');
  wc.self.onmessage({data:{type:'rich',source:'<时间栏>未闭合',rules,key:'book--ch-1'}});assert.equal(output.widgets.length,0);assert.equal(output.source,'<时间栏>未闭合');ok('不跨楼层吞正文');
  wc.self.onmessage({data:{type:'rich',source:'<时间栏>x</时间栏>'.repeat(1000),rules,key:'book--ch-1'}});assert.equal(output.widgets.length,25);ok('复杂美化组件 25 个上限');
+ // Exercise the actual production deletion function without depending on the DOM.
+ const srcApp=fs.readFileSync('app.js','utf8');
+ const deleteImpl=srcApp.slice(srcApp.indexOf('  function deleteSeries1105('),srcApp.indexOf('  function enhanceSeries1105('));
+ const seriesFixture={series:[{id:'target',name:'待删除',themeId:'theme',avatar:'avatar'},{id:'empty',name:'空系列'},{id:'keep',name:'保留'}],stories:[{id:'s',seriesId:'target',body:'正文',raw:'原稿',history:[{body:'历史'}],cover:'cover-ref:1',characterIds:['c'],readProgress:50},{id:'other',seriesId:'keep'}],books:[{id:'b',seriesId:'target',chapterStorageId:'actual-db-index',position:{chapter:2,ratio:.3},themeId:'theme',playlistId:'playlist'}],stars:[{id:'bookmark',sourceId:'b'}],coverAssets:{1:'cover'},tracks:[{id:'audio'}],themes:[{id:'theme'}],playlists:[{id:'playlist'}]};
+ const fixtureBefore=structuredClone(seriesFixture);
+ let consent=false,saveOK=true,saveCount=0,renderCount=0,message='';
+ const expandedSeries1105=new Set(['target','empty','keep']),expandedSoundtrackSeries1105=new Set(expandedSeries1105);
+ const deleteCtx={state:seriesFixture,findSeries1105:id=>seriesFixture.series.find(s=>s.id===id),confirm:v=>{message=v;return consent},persist:()=>{saveCount++;return saveOK},toast:()=>{},render:()=>renderCount++,expandedSeries1105,expandedSoundtrackSeries1105};
+ vm.createContext(deleteCtx);vm.runInContext(deleteImpl,deleteCtx);
+ deleteCtx.deleteSeries1105('missing');assert.equal(message,'');assert.equal(saveCount,0);
+ deleteCtx.deleteSeries1105('target');assert.match(message,/1 篇番外、1 本藏书/);assert.deepEqual(structuredClone(seriesFixture),fixtureBefore);assert.equal(saveCount,0);ok('系列删除：无效 ID 与取消不写入');
+ consent=true;saveOK=false;deleteCtx.deleteSeries1105('target');assert.deepEqual(structuredClone(seriesFixture),fixtureBefore);assert(expandedSeries1105.has('target'));assert(expandedSoundtrackSeries1105.has('target'));assert.equal(renderCount,0);ok('系列删除：保存失败完整回滚');
+ saveOK=true;deleteCtx.deleteSeries1105('target');const expectedSeries=structuredClone(fixtureBefore);expectedSeries.series=expectedSeries.series.filter(x=>x.id!=='target');expectedSeries.stories[0].seriesId='';expectedSeries.books[0].seriesId='';assert.deepEqual(structuredClone(seriesFixture),expectedSeries);assert(!expandedSeries1105.has('target'));assert(!expandedSoundtrackSeries1105.has('target'));assert(expandedSeries1105.has('keep'));assert.equal(renderCount,1);ok('系列删除：仅解绑番外和藏书，其他全部字段不变');
+ deleteCtx.deleteSeries1105('empty');assert.match(message,/0 篇番外、0 本藏书/);expectedSeries.series=expectedSeries.series.filter(x=>x.id!=='empty');assert.deepEqual(structuredClone(seriesFixture),expectedSeries);assert.equal(renderCount,2);ok('系列删除：空系列独立删除');
  console.log(cases+' core tests passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

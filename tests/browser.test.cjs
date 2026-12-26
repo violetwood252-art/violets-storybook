@@ -176,11 +176,61 @@ async function storyCoverProgressRegression(browser,url,viewport){
  }finally{await context.close()}
 }
 
+async function seriesDeleteRegression(browser,url,viewport){
+ const ctx=await browser.newContext({viewport,hasTouch:true,serviceWorkers:'block'});
+ try{
+  await rememberTestDevice(ctx);const p=await ctx.newPage(),errors=[];p.on('pageerror',e=>errors.push(String(e)));
+  await p.route('https://fontsapi.zeoseven.com/**',r=>r.abort());
+  let accept=false,messages=[];p.on('dialog',async d=>{messages.push(d.message());if(accept)await d.accept();else await d.dismiss()});
+  await p.goto(url);await p.locator('[data-page=books]').tap();await p.locator('[data-vl=import]').tap();
+  const fixture=[{user_name:'U',character_name:'C',chat_metadata:{}},{name:'U',is_user:true,mes:'用户原文'},{name:'C',is_user:false,mes:'第一章原文'},{name:'C',is_user:false,mes:'第二章原文'}].map(x=>JSON.stringify(x)).join('\n');
+  await p.locator('#bookImport [name=file]').setInputFiles({name:'series-test.jsonl',mimeType:'text/plain',buffer:Buffer.from(fixture)});await p.locator('#bookImport button[type=submit]').tap();await p.waitForFunction(()=>state.books?.length===1);await p.locator('#bookImport').waitFor({state:'detached'});
+  await p.evaluate(async()=>{
+   const s=state.stories[0],b=state.books[0],series=state.series.find(x=>x.id==='ser-hogwarts');
+   series.name='需要删除的超长系列名称用于检查窄屏不会溢出';series.description='系列简介';series.avatarStoryId=s.id;series.themeId=state.themes[0].id;
+   const picture='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=';
+   Object.assign(s,{seriesId:series.id,summary:'独立简介',body:'当前正文',raw:'原始正文',history:[{body:'历史正文'}],cover:picture,coverUrl:'',readProgress:61,themeId:state.themes[0].id,characterIds:[state.characters[0].id]});
+   Object.assign(b,{seriesId:series.id,summary:'藏书简介',cover:picture,coverUrl:'',characterIds:[state.characters[0].id],themeId:state.themes[0].id,playlistId:state.playlists[0].id,position:{chapter:2,page:0,ratio:.25}});
+   state.stars=[{id:'series-test-bm',kind:'book',type:'bookmark',sourceId:b.id,chapter:2,ratio:.25,text:'书签',title:b.title},{id:'series-test-star',kind:'story',sourceId:s.id,chapter:0,text:'当前正文',note:'批注',title:s.title}];
+   state.regexRules=[{id:'series-test-rule',name:'保留正则',enabled:true,scope:'books',storyIds:[b.id],findRegex:'原文',replaceString:'<span>$&</span>'}];
+   // Exercise the same local media storage as the library without playing audio.
+   await saveAudioRecord('series-test-media',new File([Uint8Array.from([4,8,12])],'fixture.bin',{type:'application/octet-stream'}));
+   state.tracks.push({id:'series-test-media',title:'保留本地文件',kind:'file',audioStored:true});
+   state.playlists[0].trackIds=['series-test-media'];s.music.trackIds=['series-test-media'];
+   if(!await persistLarge(null))throw Error('fixture storage failed');
+  });
+  const snapshot=()=>p.evaluate(()=>structuredClone({series:state.series,stories:state.stories,books:state.books,characters:state.characters,stars:state.stars,regexRules:state.regexRules,coverAssets:state.coverAssets,tracks:state.tracks,playlists:state.playlists,themes:state.themes}));
+  const chapters=()=>p.evaluate(async()=>{const b=state.books[0],db=await new Promise(ok=>{const r=indexedDB.open('violet-storybook-books-v1');r.onsuccess=()=>ok(r.result)});const result=await new Promise(ok=>{const r=db.transaction('chapters').objectStore('chapters').getAll();r.onsuccess=()=>ok(r.result)});db.close();return result});
+  const before=await snapshot(),beforeChapters=await chapters();assert.equal(beforeChapters.length,2);
+  await p.locator('[data-page=series]').tap();
+  const del=p.locator('[data-action=violet-delete-series][data-id=ser-hogwarts]'),empty=p.locator('[data-action=violet-delete-series][data-id=ser-finn]');
+  const panel=del.locator('xpath=ancestor::*[contains(@class,"panel")][1]');
+  const controls=panel.locator('.violet-series-actions');
+  assert.equal(await controls.locator('button').count(),4);
+  const checkGeometry=async()=>{const geometry=await controls.evaluate(el=>{const r=el.getBoundingClientRect(),card=el.closest('.panel').getBoundingClientRect(),buttons=[...el.querySelectorAll('button')].map(b=>{const x=b.getBoundingClientRect();return {left:x.left,right:x.right,top:x.top,bottom:x.bottom,height:x.height,width:x.width}});return {left:r.left,right:r.right,cardLeft:card.left,cardRight:card.right,buttons,scroll:document.documentElement.scrollWidth,view:innerWidth}});
+   assert(geometry.left>=geometry.cardLeft-1&&geometry.right<=geometry.cardRight+1);assert(geometry.scroll<=geometry.view+1,JSON.stringify(geometry));for(const b of geometry.buttons)assert(b.left>=geometry.cardLeft-1&&b.right<=geometry.cardRight+1&&b.width>=43&&b.height>=43,JSON.stringify(geometry));for(let i=0;i<geometry.buttons.length;i++)for(let j=i+1;j<geometry.buttons.length;j++){const a=geometry.buttons[i],b=geometry.buttons[j];assert(a.right<=b.left+1||b.right<=a.left+1||a.bottom<=b.top+1||b.bottom<=a.top+1,JSON.stringify(geometry))}};
+  await checkGeometry();check(viewport.width+'px 系列四个操作真正可触控、长名称换行无溢出重叠');
+  await panel.locator('.violet-series-toggle').tap();assert(await panel.locator('.vl-series-book').isVisible());assert.equal(await panel.locator('[data-action=read]').count(),1);
+  await del.tap();assert.match(messages.at(-1),/1 篇番外、1 本藏书/);assert.deepEqual(await snapshot(),before);assert(await del.isVisible());check(viewport.width+'px 删除确认取消保留关联与展开');
+  const indexBefore=await p.evaluate(()=>localStorage.getItem(KEY));
+  accept=true;await p.evaluate(()=>{window.seriesRealSet=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k===KEY)throw new DOMException('test quota','QuotaExceededError');return window.seriesRealSet.call(this,k,v)}});
+  await del.tap();assert.deepEqual(await snapshot(),before);assert.equal(await p.evaluate(()=>localStorage.getItem(KEY)),indexBefore);assert(await del.isVisible());await p.evaluate(()=>{Storage.prototype.setItem=window.seriesRealSet;delete window.seriesRealSet});check(viewport.width+'px 保存空间不足真实回滚，原持久索引不变');
+  await del.tap();await del.waitFor({state:'detached'});const expected=structuredClone(before);expected.series=expected.series.filter(s=>s.id!=='ser-hogwarts');expected.stories[0].seriesId='';expected.books[0].seriesId='';
+  assert.deepEqual(await snapshot(),expected);assert.deepEqual(await chapters(),beforeChapters);check(viewport.width+'px 确认删除仅改变分类，真实 IndexedDB 章节不变');
+  accept=false;await empty.tap();assert.match(messages.at(-1),/0 篇番外、0 本藏书/);assert(await empty.isVisible());
+  accept=true;await empty.tap();await empty.waitFor({state:'detached'});expected.series=expected.series.filter(s=>s.id!=='ser-finn');assert.deepEqual(await snapshot(),expected);
+  await p.reload();await p.locator('#accessGate').waitFor({state:'hidden'});await p.locator('[data-page=stories]').tap();assert.match(await p.locator('.story-card').first().innerText(),/未分类/);
+  await p.locator('[data-page=books]').tap();assert.equal(await p.locator('.vl-book-card').count(),1);assert.equal(await p.locator('#bookSeriesFilter option[value=ser-hogwarts]').count(),0);assert.deepEqual(await snapshot(),expected);assert.deepEqual(await chapters(),beforeChapters);
+  const media=await p.evaluate(async()=>[...new Uint8Array(await (await getAudioRecord('series-test-media')).blob.arrayBuffer())]);assert.deepEqual(media,[4,8,12]);await p.locator('[data-page=series]').tap();assert.equal(await p.locator('[data-action=violet-delete-series]').count(),0);assert.deepEqual(errors,[]);check(viewport.width+'px 空系列删除、刷新后原文封面角色书签摘星配乐和进度完整');
+ }finally{await ctx.close()}
+}
+
 (async()=>{
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/';
  const browser=await chromium.launch({headless:true,args:['--no-sandbox']});let ctx=await browser.newContext({viewport:{width:720,height:1000},hasTouch:true,acceptDownloads:true,serviceWorkers:'block'});await rememberTestDevice(ctx);let page=await ctx.newPage();const errors=[];
  page.on('pageerror',e=>{errors.push(String(e));console.error('PAGE',e)});page.on('dialog',d=>d.accept());await page.route('https://fontsapi.zeoseven.com/**',r=>r.abort());await page.goto(url);
  try{
+  for(const width of [320,390,900])await seriesDeleteRegression(browser,url,{width,height:900});
   await storyCoverProgressRegression(browser,url,{width:390,height:780});
   await storyCoverProgressRegression(browser,url,{width:720,height:1000});
   await musicRegression(browser,url,{width:390,height:780});
