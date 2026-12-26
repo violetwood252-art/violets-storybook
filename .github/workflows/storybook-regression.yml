@@ -22,4 +22,5 @@ jobs:
       - run: node tests/access.test.cjs
       - run: node tests/capacity.test.cjs
       - run: node --check music-polish.js && node tests/music-polish.test.cjs
+      - run: node --check storybook-guide.js && node tests/guide.test.cjs
       - run: node tests/browser.test.cjs

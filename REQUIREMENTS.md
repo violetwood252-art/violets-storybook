@@ -100,7 +100,7 @@ This document consolidates the user's confirmed decisions and changes. It is the
 - Network links must be tested; ordinary web pages or platform-protected URLs may not be playable. Offline playback of network URLs is not guaranteed.
 - For local files, offer copy into the library (stable and backup-friendly, uses space) or reference the original location (saves space, may break if moved).
 - A track is stored once and may be reused in many playlists, characters, series and stories.
-- Custom playlists: create/name/describe/manage, optional cover, drag-reorder songs; examples may include “雨夜氛围”, “未寄出的信”, “霍格沃茨日常” and character theme playlists.
+- Custom playlists: create/name/describe/manage, optional cover, drag-reorder songs; examples may include “雨夜氛围”, “未寄出的信”, “午后书页” and character theme playlists.
 - Support two music-association entry points: select tracks/playlists from story settings, and associate a track/playlist with a character, series or story directly from Music Library.
 - One story may use multiple tracks, played sequentially in playlist order.
 - Playlist association offers both modes:
