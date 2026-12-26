@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="zh-CN" data-vl-access="locked">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#fbf8f1"><meta name="description" content="Violet's Storybook — A little universe of stories"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="celestial-book-icon.jpg"><title>Violet's Storybook</title><link rel="stylesheet" href="https://fontsapi.zeoseven.com/256/main/result.css"><link rel="stylesheet" href="styles.css">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#fbf8f1"><meta name="description" content="Violet's Storybook — A little universe of stories"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="celestial-book-icon.jpg"><title>Violet's Storybook</title><link rel="stylesheet" href="https://fontsapi.zeoseven.com/256/main/result.css"><link rel="stylesheet" href="styles.css?v=15">
 <style>html[data-vl-access] body > :not(#accessGate):not(script):not(noscript){display:none!important}#accessGate[hidden]{display:none!important}</style>
-<link rel="stylesheet" href="access.css">
+<link rel="stylesheet" href="access.css?v=15">
 </head>
 <body>
 <section id="accessGate" class="access-gate" aria-label="私人收藏馆访问">
@@ -55,8 +55,8 @@
 <dialog id="characterDialog" class="modal"><form id="characterForm"><div class="modal-head"><div><div class="eyebrow">CHARACTER ARCHIVE</div><h2 id="characterDialogTitle">新建角色</h2></div><button type="button" class="icon-btn" data-close-dialog="characterDialog" aria-label="关闭">×</button></div><label>角色名称 <b>*</b><input name="name" required maxlength="120" placeholder="角色的名字"></label><label>角色简介（可选）<textarea name="description" rows="4" maxlength="2000" placeholder="身份、性格、备注……"></textarea></label><p class="muted">角色与番外的关联在番外编辑页中维护；同一角色可以关联多篇番外。</p><div class="modal-actions"><button type="button" class="button secondary" data-close-dialog="characterDialog">取消</button><button type="submit" class="button primary">保存角色</button></div></form></dialog>
 <dialog id="seriesDialog" class="modal"><form id="seriesForm"><div class="modal-head"><div><div class="eyebrow">STORY SERIES</div><h2 id="seriesDialogTitle">新建系列</h2></div><button type="button" class="icon-btn" data-close-dialog="seriesDialog" aria-label="关闭">×</button></div><label>系列名称 <b>*</b><input name="name" required maxlength="120" placeholder="故事宇宙或系列名称"></label><label>系列简介（可选）<textarea name="description" rows="4" maxlength="2000" placeholder="系列设定、世界观或备注……"></textarea></label><p class="muted">系列中的番外可以拖动排序，章节编号会自动更新。删除系列只会将关联番外和藏书移至未分类，不会删除作品。</p><div class="modal-actions"><button type="button" class="button secondary" data-close-dialog="seriesDialog">取消</button><button type="submit" class="button primary">保存系列</button></div></form></dialog>
 <dialog id="playlistDialog" class="modal"><form id="playlistForm"><div class="modal-head"><div><div class="eyebrow">PLAYLIST WORKSHOP</div><h2 id="playlistDialogTitle">整理歌单</h2></div><button type="button" class="icon-btn" data-close-dialog="playlistDialog" aria-label="关闭">×</button></div><label>歌单名称<input name="name" required maxlength="100"></label><label>描述<textarea name="description" rows="2"></textarea></label><label>封面（可选）<input type="file" id="playlistCover" accept="image/png,image/jpeg,image/webp,image/gif"></label><div id="playlistTrackList" class="playlist-track-list"></div><p class="muted">勾选曲目后，可拖动列表调整顺序；拖动后自动保存。当前正在播放的歌曲不会因为后续曲目排序而重启。</p><div class="modal-actions"><button type="button" class="button secondary" data-close-dialog="playlistDialog">取消</button><button type="submit" class="button primary">保存歌单</button></div></form></dialog>
-<link rel="stylesheet" href="library-upgrade.css">
-<script src="access.js" defer></script>
-<script src="music-polish.js" defer></script>
-<script src="storybook-guide.js" defer></script>
+<link rel="stylesheet" href="library-upgrade.css?v=15">
+<script src="access.js?v=15" defer></script>
+<script src="music-polish.js?v=15" defer></script>
+<script src="storybook-guide.js?v=15" defer></script>
 </body></html>

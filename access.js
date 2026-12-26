@@ -29,9 +29,12 @@
     for(let i=0;i<expected.length;i++)diff|=actual[i]^expected[i];
     return diff===0;
   }
+  // Keep all deferred application scripts on the same release as this gate.
+  // A previous Service Worker must not supply an unversioned cached script.
+  const shellRelease=new URL(document.currentScript.src,document.baseURI).searchParams.get('v')||'15';
   function appendScript(src){
     return new Promise((resolve,reject)=>{
-      const script=document.createElement('script');script.src=src;script.async=false;
+      const script=document.createElement('script');const url=new URL(src,document.baseURI);url.searchParams.set('v',shellRelease);script.src=url.href;script.async=false;
       script.onload=resolve;script.onerror=()=>reject(new Error('收藏馆资源加载失败，请刷新重试。'));document.body.appendChild(script);
     });
   }
