@@ -1198,6 +1198,16 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
       #pageContent .violet-series-contents[hidden],#violetRuleStoryOptions[hidden]{display:none!important}
       #pageContent .violet-series-title{appearance:none;background:transparent;border:0;box-shadow:none;padding:2px 0;text-align:left;color:inherit;font:inherit;font-weight:700;cursor:pointer;max-width:100%;overflow-wrap:anywhere}
       #pageContent .violet-series-toggle{flex-shrink:0;min-width:35px;min-height:35px;padding:3px 8px;cursor:pointer}
+      /* Series controls always fit the card, including narrow touch screens. */
+      #pageContent .violet-series-grid > .panel{min-width:0;max-width:100%}
+      #pageContent .violet-series-header{display:flex;align-items:center;flex-wrap:wrap;gap:9px 10px;min-width:0}
+      #pageContent .violet-series-header > .list-main{flex:1 1 120px;min-width:0;white-space:normal;overflow-wrap:anywhere}
+      #pageContent .violet-series-header .violet-series-title{white-space:normal;overflow-wrap:anywhere}
+      #pageContent .violet-series-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;min-width:0;max-width:100%;margin-left:auto}
+      #pageContent .violet-series-actions > button{flex:0 0 auto;white-space:nowrap;min-height:44px;min-width:44px}
+      @media(max-width:480px){
+        #pageContent .violet-series-actions{flex-basis:100%;justify-content:flex-end}
+      }
       #pageContent .violet-avatar-image{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit}
       #pageContent .violet-avatar-action{font:inherit;cursor:pointer;max-width:100%}
       #pageContent .violet-section-fold{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;gap:10px;font:inherit;font-weight:700;cursor:pointer;min-height:40px}
@@ -1420,6 +1430,25 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
       dlg.close();toast('故事系列头像已保存');render();
     });
   }
+  function deleteSeries1105(id){
+    const series=findSeries1105(id);if(!series)return;
+    const stories=(state.stories||[]).filter(st=>st.seriesId===id);
+    const books=(state.books||[]).filter(b=>b.seriesId===id);
+    const message=`确定删除系列「${series.name}」吗？\n\n关联的 ${stories.length} 篇番外、${books.length} 本藏书将移至未分类，正文、封面、角色关联、书签、摘星、阅读进度及作品独立设置均保留。\n系列本身的头像、简介和设置将移除；继承该系列的主题或配乐将按其他现有设置处理。\n此操作不可撤销。`;
+    if(!confirm(message))return;
+    const previousSeries=state.series;
+    const members=[...stories,...books];
+    state.series=previousSeries.filter(s=>s.id!==id);
+    for(const member of members)member.seriesId='';
+    // Only publish the new metadata. Never delete chapter, cover, or media records.
+    if(!persist(null)){
+      state.series=previousSeries;
+      for(const member of members)member.seriesId=id;
+      return;
+    }
+    expandedSeries1105.delete(id);expandedSoundtrackSeries1105.delete(id);
+    toast('系列已删除；关联作品已移至未分类，全部保留。');render();
+  }
   function enhanceSeries1105(){
     document.querySelectorAll('#pageContent [data-action="edit-series"]').forEach(button=>{
       const row=button.closest('.list-row');const panel=row?.parentElement;
@@ -1434,14 +1463,17 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
       }
       const avatarButton=document.createElement('button');avatarButton.type='button';avatarButton.className='violet-series-avatar-action';
       avatarButton.dataset.action='violet-series-avatar';avatarButton.dataset.id=id;avatarButton.textContent='头像';
-      row.insertBefore(avatarButton,button);
       const info=row.querySelector('.list-main');const title=info?.querySelector('strong');
       if(!title)return;
       const toggle=document.createElement('button');toggle.type='button';toggle.className='violet-series-title';
       toggle.dataset.action='violet-toggle-series';toggle.dataset.id=id;toggle.textContent=title.textContent;
       title.replaceWith(toggle);
       const arrow=document.createElement('button');arrow.type='button';arrow.className='violet-series-toggle';arrow.dataset.action='violet-toggle-series';arrow.dataset.id=id;
-      arrow.setAttribute('aria-label','展开或折叠系列');row.insertBefore(arrow,button);
+      arrow.setAttribute('aria-label','展开或折叠系列');
+      const del=document.createElement('button');del.type='button';del.dataset.action='violet-delete-series';del.dataset.id=id;del.textContent='删除';
+      del.setAttribute('aria-label','删除系列 '+(series?.name||''));
+      const actions=document.createElement('div');actions.className='violet-series-actions';
+      row.classList.add('violet-series-header');row.insertBefore(actions,button);actions.append(avatarButton,arrow,button,del);
       const contents=document.createElement('div');contents.className='violet-series-contents';contents.id='violet-series-'+id.replace(/[^a-zA-Z0-9_-]/g,'_');
       while(row.nextSibling)contents.appendChild(row.nextSibling);
       panel.appendChild(contents);
@@ -2176,6 +2208,7 @@ bindActionButtons();getActiveTheme();installModalControlProtection();installRead
   action=function violetActionWithAdditions1105(name,id,button){
     if(name==='violet-delete-theme'){deleteSelectedTheme1105();return}
     if(name==='violet-delete-character'){deleteCharacter1105(id);return}
+    if(name==='violet-delete-series'){deleteSeries1105(id);return}
     if(name==='violet-avatar'){openAvatar1105(id);return}
     if(name==='violet-series-avatar'){openSeriesAvatar1105(id);return}
     if(name==='violet-fold-theme'){toggleListAccordion1105('theme');return}
