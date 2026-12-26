@@ -49,8 +49,11 @@ const check=s=>console.log('PASS',s);
   check('旧 Service Worker 仍控制页面时，新版 URL 确保指南出现，原藏书、主题与设置不变');
   await p.setViewportSize({width:390,height:780});assert(await p.locator('#vlGuideCard').isVisible());assert(await p.locator('[data-vl=read-guide]').isVisible());
   const bounds=await p.locator('#vlGuideCard').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<=391);check('窄屏切换后指南入口仍可见且无溢出');
-  phase='activate';await p.evaluate(async()=>{const r=await navigator.serviceWorker.getRegistration();await r.update()});await p.waitForFunction(async()=>{const keys=await caches.keys();const c=await caches.open('violet-storybook-shell-v15');return keys.includes('violet-storybook-shell-v15')&&!keys.includes('violet-storybook-shell-v13')&&!!await c.match('./library-upgrade.js?v=15')});
-  await ctx.setOffline(true);await p.reload();await p.locator('#accessGate').waitFor({state:'hidden'});await p.locator('[data-page=books]').tap();assert(await p.locator('#vlGuideCard').isVisible());assert.deepEqual(await snapshot(),before);
+  phase='activate';await p.evaluate(async()=>{const r=await navigator.serviceWorker.getRegistration();await r.update()});await p.waitForFunction(async()=>{const keys=await caches.keys();const c=await caches.open('violet-storybook-shell-v15');const reg=await navigator.serviceWorker.getRegistration();return keys.includes('violet-storybook-shell-v15')&&!keys.includes('violet-storybook-shell-v13')&&reg?.active?.state==='activated'&&navigator.serviceWorker.controller===reg.active&&!!await c.match('./library-upgrade.js?v=15')});
+  await ctx.setOffline(true);await p.reload();await p.locator('#accessGate').waitFor({state:'hidden'});await p.locator('[data-page=books]').tap();
+  try{await p.locator('#vlGuideCard').waitFor({state:'visible',timeout:2500})}
+  catch(error){console.error('offline fixture diagnostics',await p.evaluate(()=>({page:typeof currentPage==='string'?currentPage:null,guideModule:!!window.VioletStorybookGuide,guideCard:!!document.querySelector('#vlGuideCard'),scripts:[...document.scripts].map(s=>new URL(s.src,location.href).pathname.split('/').pop()+new URL(s.src,location.href).search),worker:navigator.serviceWorker.controller?.state,viewport:innerWidth,books:typeof state==='object'?state.books?.length:null})));throw error}
+  assert.deepEqual(await snapshot(),before);
   await p.locator('[data-vl=read-guide]').tap();await p.locator('#vlBody h1').waitFor({state:'attached'});assert.equal(await p.evaluate(()=>state.books.length),2);assert.deepEqual(errors,[]);
   check('更新后断网重开并实际生成指南，保留原藏书且无 JS 错误');
  }finally{await ctx.close();await browser.close();server.close()}
