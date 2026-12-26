@@ -345,7 +345,9 @@ function importDialog(){
 }
 let bookRoleFilter='',bookSeriesValue='',bookQueryValue='';
 let guideBusy=false;
+const GUIDE_COVER='https://violet196.x02.me/i/m5D2tAh.jpg';
 const existingGuide=()=>B().find(b=>b.builtInGuide===1);
+const bookCoverSource=b=>safeImageSource(b.builtInGuide===1?GUIDE_COVER:b.coverUrl||b.cover);
 function guideCard(){
  const g=window.VioletStorybookGuide;
  if(!g||existingGuide())return '';
@@ -360,7 +362,7 @@ async function openGuide(button){
    const {book}=await stageBook(g.makeFile(),{title:g.title,thinking:'hide',showUser:false,cleanTags:[]});
    if(state!==owner){await eraseBook(book.id);throw Error('收藏已变更，请重新打开指南。')}
    if(existingGuide()){await eraseBook(book.id);return}
-   Object.assign(book,{summary:g.summary,tags:['使用指南','示例'],builtInGuide:g.version});
+   Object.assign(book,{summary:g.summary,tags:['使用指南','示例'],builtInGuide:g.version,coverUrl:GUIDE_COVER});
    const previous=B();state.books=[book,...previous];
    if(!persist(null)){state.books=previous;await eraseBook(book.id).catch(console.warn);throw Error('指南保存失败，原有收藏未被修改。')}
    if(currentPage==='books'&&!dialog.open){render();await openBook(book)}
@@ -379,7 +381,7 @@ function bookCards(){
   const list=B().filter(b=>(!bookRoleFilter||(b.characterIds||[]).includes(bookRoleFilter))&&(!series||b.seriesId===series)&&[b.title,b.summary,bookRoleLabel(b),seriesName(b.seriesId),...(b.tags||[])].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.updatedAt-a.updatedAt);
   area.className='vl-book-grid '+(layout==='list'?'vl-list':'');
    const guide=$('#vlGuideCard');if(guide)guide.hidden=!!bookRoleFilter||!!series||(!!q&&!guide.textContent.toLowerCase().includes(q));
-  area.innerHTML=list.map(b=>{const img=safeImageSource(b.coverUrl||b.cover);return `<article class="vl-book-card" data-book-id="${esc(b.id)}"><button class="vl-book-cover" data-vl="read" data-id="${esc(b.id)}" aria-label="阅读 ${esc(b.title)}">${img?`<img loading="lazy" src="${esc(img)}" alt="">`:'<span>✧<br>Violet’s<br>Storybook</span>'}</button><div class="vl-book-info"><button data-vl="read" data-id="${esc(b.id)}" class="vl-book-title">${esc(b.title)}</button><small>${b.chapterCount} 章 · ${Number(b.words||0).toLocaleString()} 字</small><small class="vl-book-roles">${esc(bookRoleLabel(b))} · ${Math.floor(((b.position?.chapter||1)-1+(b.position?.ratio||0))/Math.max(1,b.chapterCount)*100)}%</small>${b.seriesId&&state.series.some(series=>series.id===b.seriesId)?`<small class="vl-book-series">${esc(seriesName(b.seriesId))}</small>`:''}<button data-vl="manage" data-id="${esc(b.id)}" class="pill" aria-label="管理 ${esc(b.title)}">···</button></div></article>`}).join('')||'<div class="empty"><strong>这里还没有符合条件的藏书</strong>'+ (bookRoleFilter||q||series?'请调整筛选条件。':'导入一份酒馆聊天记录，开始阅读。')+'</div>';
+  area.innerHTML=list.map(b=>{const img=bookCoverSource(b);return `<article class="vl-book-card" data-book-id="${esc(b.id)}"><button class="vl-book-cover" data-vl="read" data-id="${esc(b.id)}" aria-label="阅读 ${esc(b.title)}">${img?`<img loading="lazy" src="${esc(img)}" alt="">`:'<span>✧<br>Violet’s<br>Storybook</span>'}</button><div class="vl-book-info"><button data-vl="read" data-id="${esc(b.id)}" class="vl-book-title">${esc(b.title)}</button><small>${b.chapterCount} 章 · ${Number(b.words||0).toLocaleString()} 字</small><small class="vl-book-roles">${esc(bookRoleLabel(b))} · ${Math.floor(((b.position?.chapter||1)-1+(b.position?.ratio||0))/Math.max(1,b.chapterCount)*100)}%</small>${b.seriesId&&state.series.some(series=>series.id===b.seriesId)?`<small class="vl-book-series">${esc(seriesName(b.seriesId))}</small>`:''}<button data-vl="manage" data-id="${esc(b.id)}" class="pill" aria-label="管理 ${esc(b.title)}">···</button></div></article>`}).join('')||'<div class="empty"><strong>这里还没有符合条件的藏书</strong>'+ (bookRoleFilter||q||series?'请调整筛选条件。':'导入一份酒馆聊天记录，开始阅读。')+'</div>';
 }
 function renderBooks(){
   const role=state.characters.find(c=>c.id===bookRoleFilter);if(!role)bookRoleFilter='';
@@ -407,7 +409,7 @@ function enhanceBookRelations(){
      const count=row.querySelector('.list-main small');if(count)count.textContent=stories.length+' 篇番外 · '+books.length+' 本藏书';
      if(!books.length)return;
      const group=document.createElement('section');group.className='vl-series-book-group';
-     group.innerHTML='<h3 class="vl-series-group-heading">长篇藏书</h3>'+books.map(b=>{const cover=safeImageSource(b.coverUrl||b.cover);return `<div class="list-row vl-series-book" data-book-id="${esc(b.id)}"><div class="list-icon vl-series-book-icon">${cover?`<img src="${esc(cover)}" alt="" loading="lazy">`:'▤'}</div><div class="list-main"><strong>${esc(b.title)}</strong><small>${b.chapterCount} 章 · ${Number(b.words||0).toLocaleString()} 字</small></div><button type="button" data-vl="read" data-id="${esc(b.id)}" aria-label="阅读 ${esc(b.title)}">阅读</button></div>`}).join('');
+     group.innerHTML='<h3 class="vl-series-group-heading">长篇藏书</h3>'+books.map(b=>{const cover=bookCoverSource(b);return `<div class="list-row vl-series-book" data-book-id="${esc(b.id)}"><div class="list-icon vl-series-book-icon">${cover?`<img src="${esc(cover)}" alt="" loading="lazy">`:'▤'}</div><div class="list-main"><strong>${esc(b.title)}</strong><small>${b.chapterCount} 章 · ${Number(b.words||0).toLocaleString()} 字</small></div><button type="button" data-vl="read" data-id="${esc(b.id)}" aria-label="阅读 ${esc(b.title)}">阅读</button></div>`}).join('');
      if(stories.length){const heading=document.createElement('h3');heading.className='vl-series-group-heading';heading.textContent='番外收藏';contents.prepend(heading)}
      contents.prepend(group);
    });
@@ -418,9 +420,9 @@ function bookMenu(b){
 }
 function manageBook(b){
  const d=modal('bookManage','整理藏书',`<form><label>书名<input name="title" required maxlength="160" value="${esc(b.title)}"></label><label>简介<textarea name="summary" rows="3">${esc(b.summary||'')}</textarea></label><label>系列<select name="seriesId"><option value="">未分类</option>${state.series.map(s=>`<option value="${esc(s.id)}" ${b.seriesId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><fieldset class="vl-role-selection"><legend>关联角色</legend><div class="vl-role-options">${state.characters.map(c=>`<label class="vl-role-option"><input type="checkbox" name="characters" value="${esc(c.id)}" ${(b.characterIds||[]).includes(c.id)?'checked':''}><span>${esc(c.name)}</span></label>`).join('')||'<span class="muted">请先在角色档案中新建角色</span>'}</div></fieldset><label>标签<input name="tags" value="${esc((b.tags||[]).join('，'))}"></label><label>阅读主题<select name="themeId"><option value="">继承系列 / 全局</option>${state.themes.map(t=>`<option value="${esc(t.id)}" ${b.themeId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><label>配乐歌单<select name="playlistId"><option value="">保持当前音乐</option>${state.playlists.map(p=>`<option value="${esc(p.id)}" ${b.playlistId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><div class="modal-actions"><button type="button" class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button><button class="button primary" type="submit">保存</button></div></form>`);
- const f=d.querySelector('form');ensureStoryCoverFields(f);fillReusableCovers(f,b.id);
+ const f=d.querySelector('form');if(b.builtInGuide!==1){ensureStoryCoverFields(f);fillReusableCovers(f,b.id)}else{const note=document.createElement('p');note.className='muted';note.textContent='使用指南采用固定封面。';f.querySelector('.modal-actions').before(note)}
  f.onsubmit=async e=>{e.preventDefault();const task=formSave(f);if(!task)return;const old=structuredClone(b);
-    try{const {cover,coverUrl}=await resolveFormCover(f,b);
+    try{const {cover,coverUrl}=b.builtInGuide===1?{cover:'',coverUrl:GUIDE_COVER}:await resolveFormCover(f,b);
       Object.assign(b,{title:f.elements.title.value.trim(),summary:f.elements.summary.value,seriesId:f.elements.seriesId.value,characterIds:[...f.querySelectorAll('[name=characters]:checked')].map(x=>x.value),tags:f.elements.tags.value.split(/[,，]/).map(x=>x.trim()).filter(Boolean),themeId:f.elements.themeId.value,playlistId:f.elements.playlistId.value,cover,coverUrl,updatedAt:Date.now()});
      task.show('正在保存…');if(!await persistLarge(null)){Object.assign(b,old);task.error(lastStorageError);return}d.close();render();toast('藏书已保存');
    }catch(err){Object.assign(b,old);task.error(err.message||'保存失败，请重试。')}finally{task.finish()}
@@ -516,11 +518,22 @@ function layoutReader(ratio=0){
  vp.classList.toggle('vl-scroll',s.mode==='scroll');vp.classList.toggle('vl-paged',s.mode!=='scroll');
  body.style.setProperty('--vl-width',w+'px');body.style.setProperty('--vl-height',h+'px');
  body.style.fontSize=(s.book.fontSize||state.settings.fontSize||17)+'px';body.style.lineHeight=String(s.book.lineHeight||state.settings.lineHeight||1.95);
- // Oversized interactive components must never be cut across pages.
- if(s.mode!=='scroll'&&[...body.querySelectorAll('.violet-rich-widget,table,pre,details,img')].some(e=>e.getBoundingClientRect().height>h-24)){
-   s.mode='scroll';vp.classList.add('vl-scroll');vp.classList.remove('vl-paged');
-   if(!s.oversizeNotice){s.oversizeNotice=true;toast('本章有超高美化组件，已临时使用滚动阅读。')}
+ // Constrain only oversized components, not the entire chapter. Scroll
+ // within a tall interactive card; its sandbox keeps the original content.
+ const bodyStyle=getComputedStyle(body);
+ const available=Math.max(1,h-(parseFloat(bodyStyle.paddingTop)||0)-(parseFloat(bodyStyle.paddingBottom)||0)-32);
+ body.style.setProperty('--vl-block-height',available+'px');
+ body.querySelectorAll('.violet-rich-widget > iframe').forEach(frame=>{
+   const scrolling=s.mode==='scroll'?'no':'auto';
+   if(frame.getAttribute('scrolling')!==scrolling)frame.setAttribute('scrolling',scrolling);
+ });
+ // A scroll container is monolithic in CSS columns; it will move to the
+ // next page rather than fragment. Restore the normal flow in scroll mode.
+ for(const block of [...body.querySelectorAll('table,pre,details,.violet-rich-widget')].reverse()){
+   block.classList.remove('vl-scroll-block');
+   if(s.mode!=='scroll'&&Math.max(block.getBoundingClientRect().height,block.scrollHeight)>available)block.classList.add('vl-scroll-block');
  }
+ if(s.mode!=='scroll')vp.scrollTop=0;
  if(s.mode==='scroll'){body.style.transform='';vp.scrollLeft=0;vp.scrollTop=Math.max(0,(vp.scrollHeight-vp.clientHeight)*ratio);s.page=0;updateProgress()}
  else{s.pages=Math.max(1,Math.ceil((body.scrollWidth-1)/w));showPage(Math.round(Math.min(1,Math.max(0,ratio))*(s.pages-1)))}
 }
@@ -538,6 +551,15 @@ function updateProgress(){
  const position=s.mode==='scroll'?Math.floor(s.ratio*100)+'%':(s.page+1)+' / '+s.pages+' 页';$('#vlJumpValue').textContent=position;range.setAttribute('aria-valuetext',position);
 }
 let posTimer,resizeTimer;
+function scheduleReaderLayout(s=session,delay=120){
+ clearTimeout(resizeTimer);
+ if(!s)return;
+ resizeTimer=setTimeout(()=>{
+   if(session!==s||s.loading)return;
+   if(s.turning||pointer?.moved){scheduleReaderLayout(s,100);return}
+   layoutReader(s.ratio);
+ },delay);
+}
 function savePosition(){
  clearTimeout(posTimer);if(!session||session.loading||session.turning||!session.number)return;const s=session;
  s.book.position={chapter:s.number,page:s.page,ratio:s.ratio};s.book.updatedAt=Date.now();persist(null);
@@ -556,8 +578,9 @@ async function loadChapter(n,ratio=0,version=-1){
   s.loading=false;layoutReader(ratio);savePosition();if(result.failed)toast('部分美化规则超时或失败，已保留可读原文。');
   // Reflow after images/iframe heights settle. On every reflow retain relative position.
   if(s.observer)s.observer.disconnect();
-  s.observer=new ResizeObserver(()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(session===s&&!s.loading&&!s.turning)layoutReader(s.ratio)},100)});
-  body.querySelectorAll('img,iframe,.violet-rich-widget').forEach(e=>s.observer.observe(e));
+  s.observer=new ResizeObserver(()=>scheduleReaderLayout(s,100));
+  s.observer.observe($('#vlViewport'));
+  body.querySelectorAll('img,iframe,.violet-rich-widget,table,pre,details').forEach(e=>s.observer.observe(e));
   // Prefetch adjacent raw records, not live DOM/frames; IndexedDB buffers them independently.
   for(const i of [n-1,n+1])if(i>0&&i<=s.book.chapterCount)void chapter(s.book.id,i).catch(()=>{});
  }catch(err){if(session===s&&seq===job){s.loading=false;$('#vlBody').textContent=err.message;msgError(err)}}
@@ -669,7 +692,7 @@ function turn(dir){
  showPage(s.page+dir);schedulePosition();
 }
 let pointer=null;
-function interactiveReaderTarget(target){return target.closest?.('a,button,input,select,textarea,label,summary,iframe,video,audio,[contenteditable=true],[role=button]')}
+function interactiveReaderTarget(target){return target.closest?.('a,button,input,select,textarea,label,summary,iframe,video,audio,.vl-scroll-block,[contenteditable=true],[role=button]')}
 function pointerDown(e){
  if(!session||session.loading||session.turning||session.mode==='scroll'||!e.isPrimary||e.button!==0||interactiveReaderTarget(e.target)||getSelection()?.toString())return;
  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,start:performance.now(),dir:0,moved:false,type:e.pointerType};
@@ -746,10 +769,10 @@ function renderStars(){
  paint();
 }
 function closeSession(){
- if(!session)return;savePosition();session.observer?.disconnect();job++;cache.clear();chapterCache.clear();cancelGesture();session=null;closeBookTheme();dialog.classList.remove('vl-book-open');if($('#vlReader')){$('#vlReader').hidden=true;$('#vlBody').replaceChildren()}selectedText='';if(currentPage==='books')render();
+ if(!session)return;clearTimeout(resizeTimer);savePosition();session.observer?.disconnect();job++;cache.clear();chapterCache.clear();cancelGesture();session=null;closeBookTheme();dialog.classList.remove('vl-book-open');if($('#vlReader')){$('#vlReader').hidden=true;$('#vlBody').replaceChildren()}selectedText='';if(currentPage==='books')render();
 }
 dialog.addEventListener('close',closeSession);
-window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(session&&!session.loading&&!session.turning)layoutReader(session.ratio)},120)});
+window.addEventListener('resize',()=>scheduleReaderLayout());
 window.addEventListener('pagehide',savePosition);
 document.addEventListener('keydown',e=>{if(session&&dialog.open&&!document.querySelector('dialog[open]:not(#readerDialog)')&&!e.target.closest?.('input,textarea,select')){if(e.key==='ArrowRight'){e.preventDefault();turn(1)}else if(e.key==='ArrowLeft'){e.preventDefault();turn(-1)}}});
 /* Backup: validate archive before state switch. New media/chapter IDs are staged; old
