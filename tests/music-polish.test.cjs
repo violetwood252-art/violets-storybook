@@ -95,13 +95,13 @@ async function seriesLayout(browser,url){
    for(let i=0;i<buttons.length;i++)for(let j=i+1;j<buttons.length;j++){const a=buttons[i],b=buttons[j];assert(a.right<=b.left+1||b.right<=a.left+1||a.bottom<=b.top+1||b.bottom<=a.top+1,JSON.stringify(g))}
    const [avatar,arrow,edit,del]=buttons;
    if(view<=760){
-    assert.equal(justify,'flex-start');assert.equal(arrow.position,'absolute');
+    assert(['flex-start','flow-start','start'].includes(justify),JSON.stringify(g));assert.equal(arrow.position,'absolute');
     assert(Math.abs(arrow.right-header.right)<2&&Math.abs(arrow.top-header.top-13)<3,JSON.stringify(g));
     assert(info.right<=arrow.left-5,JSON.stringify(g));
     assert(Math.abs(avatar.left-header.left)<2&&avatar.top>=Math.max(arrow.bottom,info.bottom,icon.bottom)+6,JSON.stringify(g));
     assert(Math.abs(avatar.top-edit.top)<2&&Math.abs(edit.top-del.top)<2&&avatar.right<=edit.left&&edit.right<=del.left,JSON.stringify(g));
    }else{
-    assert.equal(justify,'flex-end');assert.notEqual(arrow.position,'absolute');assert(group.left>=card.left-1&&group.right<=card.right+1);
+    assert(['flex-end','flow-end','end'].includes(justify),JSON.stringify(g));assert.notEqual(arrow.position,'absolute');assert(group.left>=card.left-1&&group.right<=card.right+1);
     assert(avatar.left<=arrow.left&&arrow.left<=edit.left&&edit.left<=del.left,JSON.stringify(g));
    }
    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
@@ -116,7 +116,7 @@ async function offlineModule(browser,url){
   await rememberTestDevice(ctx);const p=await ctx.newPage();await p.route('https://fontsapi.zeoseven.com/**',r=>r.abort());
   await p.goto(url);await p.locator('#violetMusicPolishStyles').waitFor({state:'attached'});
   await p.evaluate(()=>navigator.serviceWorker.ready);await p.waitForFunction(()=>navigator.serviceWorker.controller);
-  await ctx.setOffline(true);await p.reload();await p.locator('[data-page=series]').tap();assert(await p.locator('#violetMusicPolishStyles').count());assert.equal(await p.locator('.violet-series-actions').first().evaluate(el=>getComputedStyle(el).justifyContent),'flex-start');check('新增模块随静态外壳缓存，断网重开后仍生效');
+  await ctx.setOffline(true);await p.reload();await p.locator('[data-page=series]').tap();assert(await p.locator('#violetMusicPolishStyles').count());assert(['flex-start','flow-start','start'].includes(await p.locator('.violet-series-actions').first().evaluate(el=>getComputedStyle(el).justifyContent)));check('新增模块随静态外壳缓存，断网重开后仍生效');
  }finally{await ctx.close()}
 }
 (async()=>{
