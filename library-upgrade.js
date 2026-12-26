@@ -472,6 +472,105 @@ async function prepared(book,row,version,showUser,rules){
   const value={html,widgets,failed};cache.set(key,value);while(cache.size>3)cache.delete(cache.keys().next().value);return value;
 }
 window.violetBookPreview=async (id,rules)=>{const book=bookBy(id),row=book&&await chapter(id,1);if(!row)throw Error('藏书章节缺失');return prepared(book,row,-1,book.showUser,rules)};
+// An isolated rich template cannot bubble pointer events to the book. Install
+// the book-only bridge before its sandbox is attached, without editing the
+// template, original content, or the shared rich-interaction/storage bridge.
+const readerGestureFrames=new Map();
+function richReaderGesture(token){
+ const CHANNEL='violet-storybook-page-gesture-v1';
+ let pointer=null,tap=null,suppressUntil=0;
+ const controls='a,button,input,select,textarea,label,summary,iframe,video,audio,canvas,[contenteditable]:not([contenteditable=false]),[role=button],[role=link],[role=slider],[role=checkbox],[role=tab],[role=switch],[role=menuitem],[tabindex],[data-no-page-turn],[draggable=true]';
+ function protectedTarget(target){
+   for(let n=target;n instanceof Element;n=n.parentElement){
+     if(n.matches(controls)||n.onclick||n.onpointerdown||n.onpointerup||n.ontouchstart||n.ontouchend||n.onmousedown||n.onmouseup)return true;
+     const css=getComputedStyle(n);
+     if(/^(pointer|grab|grabbing|move|zoom-in|zoom-out|[ew]-resize|col-resize)$/.test(css.cursor))return true;
+     if(/auto|scroll/.test(css.overflowX)&&n.scrollWidth>n.clientWidth+2)return true;
+   }
+   return false;
+ }
+ const selected=()=>Boolean(getSelection()?.toString());
+ const send=(kind,p,dx=0)=>parent.postMessage({channel:CHANNEL,token,kind,x:p.x/Math.max(1,innerWidth),y:p.y/Math.max(1,innerHeight),dx},'*');
+ // Secondary fingers, cancelled touches, keyboard clicks, and scripted clicks
+ // are never navigation. Preserve native vertical scroll and text selection.
+ window.addEventListener('pointerdown',e=>{pointer=null;tap=null;if(!e.isPrimary)suppressUntil=performance.now()+350},true);
+ window.addEventListener('pointerdown',e=>{
+   if(!e.isTrusted||!e.isPrimary||e.button!==0||e.defaultPrevented||selected()||protectedTarget(e.target)||performance.now()<suppressUntil)return;
+   pointer={id:e.pointerId,x:e.clientX,y:e.clientY,start:performance.now(),type:e.pointerType,horizontal:false};
+ });
+ window.addEventListener('pointermove',e=>{
+   if(!pointer||e.pointerId!==pointer.id)return;
+   const p=pointer,dx=e.clientX-p.x,dy=e.clientY-p.y,ax=Math.abs(dx),ay=Math.abs(dy);
+   if(e.defaultPrevented||selected()||(!p.horizontal&&(ay>14&&ay>ax||p.type!=='mouse'&&performance.now()-p.start>380))){pointer=null;return}
+   if(ax>=12&&ax>ay*1.25)p.horizontal=true;
+ });
+ window.addEventListener('pointercancel',()=>{pointer=null;tap=null},true);
+ window.addEventListener('pointerup',e=>{
+   const p=pointer;pointer=null;tap=null;
+   if(!p||p.id!==e.pointerId||e.defaultPrevented||selected())return;
+   const dx=e.clientX-p.x,dy=e.clientY-p.y,ax=Math.abs(dx),elapsed=Math.max(1,performance.now()-p.start);
+   if(p.horizontal||ax>=12&&ax>Math.abs(dy)*1.25){
+     if(ax>Math.abs(dy)*1.25){
+       const threshold=Math.min(85,Math.max(40,innerWidth*.095));
+       if(ax>=threshold||ax>=26&&ax/elapsed>.42){
+         suppressUntil=performance.now()+350;
+         send('swipe',p,dx);return;
+       }
+     }
+     return;
+   }
+   if(ax<12&&Math.abs(dy)<12&&elapsed<380&&!protectedTarget(e.target))tap=p;
+ });
+ // A genuine short tap is handled after custom template click listeners.
+ // Delegated handlers can opt out with preventDefault/stopPropagation or
+ // data-no-page-turn; known native/custom controls are excluded up front.
+ window.addEventListener('click',e=>{
+   if(e.isTrusted&&performance.now()<suppressUntil){e.preventDefault();return}
+   const p=tap;tap=null;
+   if(!p||!e.isTrusted||e.detail===0||e.defaultPrevented||selected()||protectedTarget(e.target)||performance.now()-p.start>800)return;
+   setTimeout(()=>{if(!e.defaultPrevented&&!selected())send('tap',p)},0);
+ });
+ // Suppress a compatibility click after a committed drag, before it reaches
+ // template handlers; normal taps and controls remain entirely native.
+ window.addEventListener('click',e=>{
+   if(e.isTrusted&&performance.now()<suppressUntil){e.preventDefault();e.stopImmediatePropagation()}
+ },true);
+}
+function mountReaderWidgets(body,result,s){
+ readerGestureFrames.clear();
+ const stage=document.createElement('div');stage.innerHTML='<h2 class="vl-chapter-title">'+esc(s.row.title)+'</h2>'+result.html;
+ window.violetBookRendering.mount(stage,result.widgets,false);
+ if(getMode(s)!=='scroll')for(const frame of stage.querySelectorAll('.violet-rich-widget > iframe.violet-rich-frame')){
+   // The renderer supplies a fixed head before the authored template body.
+   // Inject only into its generated sandboxed srcdoc, not arbitrary iframes.
+   const src=frame.srcdoc,headEnd=src.indexOf('</head><body>');
+   if(headEnd<0||frame.getAttribute('sandbox')!=='allow-scripts'||!src.includes('<script>window.__storybookBoot='))continue;
+   const token=uid('page-gesture');
+   const injection='<style>html{touch-action:pan-y pinch-zoom}</style><script>('+richReaderGesture.toString()+')('+JSON.stringify(token)+');<\/script>';
+   frame.srcdoc=src.slice(0,headEnd)+injection+src.slice(headEnd);
+   readerGestureFrames.set(token,frame);
+ }
+ const fragment=document.createDocumentFragment();while(stage.firstChild)fragment.append(stage.firstChild);body.replaceChildren(fragment);
+}
+function onReaderFrameGesture(e){
+ const d=e.data,s=session;
+ if(!d||d.channel!=='violet-storybook-page-gesture-v1'||typeof d.token!=='string'||!s||s.loading||s.turning||s.mode==='scroll'||!dialog.open||document.querySelector('dialog[open]:not(#readerDialog)')||pointer?.moved||s.suppressClick||getSelection()?.toString())return;
+ const frame=readerGestureFrames.get(d.token),vp=$('#vlViewport');
+ if(!frame||!frame.isConnected||!vp?.contains(frame)||e.source!==frame.contentWindow||!(d.kind==='tap'||d.kind==='swipe')||!Number.isFinite(d.x)||!Number.isFinite(d.y)||d.x<0||d.x>1||d.y<0||d.y>1)return;
+ const f=frame.getBoundingClientRect(),r=vp.getBoundingClientRect(),x=f.left+f.width*d.x,y=f.top+f.height*d.y;
+ // Ignore stale, offscreen, obscured, or background frame messages. Only the
+ // currently visible page can trigger a single bounded navigation action.
+ if(x<r.left||x>=r.right||y<r.top||y>=r.bottom||document.elementFromPoint(x,y)!==frame||performance.now()-(s.lastRichTurn??-1000)<250)return;
+ let dir=0;
+ if(d.kind==='swipe'){
+   if(!Number.isFinite(d.dx)||Math.abs(d.dx)<26||Math.abs(d.dx)>2*Math.max(f.width,r.width))return;
+   dir=d.dx<0?1:-1;
+ }else{
+   const ratio=(x-r.left)/r.width;dir=ratio<.34?-1:ratio>.66?1:0;
+ }
+ if(dir){s.lastRichTurn=performance.now();turn(dir)}
+ // Center taps inside templates are deliberately left to the template.
+}
 function bookUI(){
   if($('#vlReader'))return $('#vlReader');
   const el=document.createElement('section');el.id='vlReader';
@@ -567,14 +666,13 @@ function savePosition(){
 function schedulePosition(){clearTimeout(posTimer);posTimer=setTimeout(savePosition,250)}
 async function loadChapter(n,ratio=0,version=-1){
  const s=session;if(!s||n<1||n>s.book.chapterCount)return;
- const seq=++job;s.loading=true;s.turning=false;s.oversizeNotice=false;cancelCurl();$('#vlBody').textContent='正在打开章节…';
+ const seq=++job;s.loading=true;s.turning=false;s.oversizeNotice=false;cancelCurl();readerGestureFrames.clear();$('#vlBody').textContent='正在打开章节…';
  try{
   const row=await chapter(s.book.id,n);if(seq!==job||session!==s)return;if(!row)throw Error('章节记录缺失，请检查备份');
   s.row=row;s.number=n;s.version=version;
   const result=await prepared(s.book,row,version,!!s.book.showUser);if(seq!==job||session!==s)return;
-  const body=$('#vlBody');body.innerHTML='<h2 class="vl-chapter-title">'+esc(row.title)+'</h2>'+result.html;
-  // Original iframe sandbox and interaction bridge, only for the current chapter.
-  window.violetBookRendering.mount(body,result.widgets,false);
+  const body=$('#vlBody');
+  mountReaderWidgets(body,result,s);
   s.loading=false;layoutReader(ratio);savePosition();if(result.failed)toast('部分美化规则超时或失败，已保留可读原文。');
   // Reflow after images/iframe heights settle. On every reflow retain relative position.
   if(s.observer)s.observer.disconnect();
@@ -692,7 +790,16 @@ function turn(dir){
  showPage(s.page+dir);schedulePosition();
 }
 let pointer=null;
-function interactiveReaderTarget(target){return target.closest?.('a,button,input,select,textarea,label,summary,iframe,video,audio,.vl-scroll-block,[contenteditable=true],[role=button]')}
+function interactiveReaderTarget(target){
+ if(target.closest?.('a,button,input,select,textarea,label,summary,iframe,video,audio,[contenteditable=true],[role=button],[data-no-page-turn]'))return true;
+ // Tall native blocks can still scroll vertically, but a horizontal reading
+ // gesture on their noninteractive area remains valid. Keep horizontal
+ // scrollers native rather than stealing their own movement.
+ for(let n=target;n instanceof Element&&n.id!=='vlViewport';n=n.parentElement){
+   if(/auto|scroll/.test(getComputedStyle(n).overflowX)&&n.scrollWidth>n.clientWidth+2)return true;
+ }
+ return false;
+}
 function pointerDown(e){
  if(!session||session.loading||session.turning||session.mode==='scroll'||!e.isPrimary||e.button!==0||interactiveReaderTarget(e.target)||getSelection()?.toString())return;
  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,start:performance.now(),dir:0,moved:false,type:e.pointerType};
@@ -769,10 +876,11 @@ function renderStars(){
  paint();
 }
 function closeSession(){
- if(!session)return;clearTimeout(resizeTimer);savePosition();session.observer?.disconnect();job++;cache.clear();chapterCache.clear();cancelGesture();session=null;closeBookTheme();dialog.classList.remove('vl-book-open');if($('#vlReader')){$('#vlReader').hidden=true;$('#vlBody').replaceChildren()}selectedText='';if(currentPage==='books')render();
+ if(!session)return;clearTimeout(resizeTimer);savePosition();session.observer?.disconnect();job++;cache.clear();chapterCache.clear();cancelGesture();readerGestureFrames.clear();session=null;closeBookTheme();dialog.classList.remove('vl-book-open');if($('#vlReader')){$('#vlReader').hidden=true;$('#vlBody').replaceChildren()}selectedText='';if(currentPage==='books')render();
 }
 dialog.addEventListener('close',closeSession);
 window.addEventListener('resize',()=>scheduleReaderLayout());
+window.addEventListener('message',onReaderFrameGesture);
 window.addEventListener('pagehide',savePosition);
 document.addEventListener('keydown',e=>{if(session&&dialog.open&&!document.querySelector('dialog[open]:not(#readerDialog)')&&!e.target.closest?.('input,textarea,select')){if(e.key==='ArrowRight'){e.preventDefault();turn(1)}else if(e.key==='ArrowLeft'){e.preventDefault();turn(-1)}}});
 /* Backup: validate archive before state switch. New media/chapter IDs are staged; old
