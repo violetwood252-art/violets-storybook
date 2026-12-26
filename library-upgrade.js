@@ -344,6 +344,31 @@ function importDialog(){
   };
 }
 let bookRoleFilter='',bookSeriesValue='',bookQueryValue='';
+let guideBusy=false;
+const existingGuide=()=>B().find(b=>b.builtInGuide===1);
+function guideCard(){
+ const g=window.VioletStorybookGuide;
+ if(!g||existingGuide())return '';
+ return '<article id="vlGuideCard" class="panel" style="margin-bottom:14px"><div class="list-row"><div class="list-icon">▤</div><div class="list-main"><strong>'+esc(g.title)+'</strong><small>'+esc(g.summary)+'</small></div><button type="button" class="pill" data-vl="read-guide">阅读指南</button></div></article>';
+}
+async function openGuide(button){
+ if(guideBusy||importBusy||backupBusy)return;
+ const existing=existingGuide();if(existing){await openBook(existing);return}
+ const g=window.VioletStorybookGuide;if(!g)return;
+ guideBusy=true;importBusy=true;button.disabled=true;const owner=state;
+ try{
+   const {book}=await stageBook(g.makeFile(),{title:g.title,thinking:'hide',showUser:false,cleanTags:[]});
+   if(state!==owner){await eraseBook(book.id);throw Error('收藏已变更，请重新打开指南。')}
+   if(existingGuide()){await eraseBook(book.id);return}
+   Object.assign(book,{summary:g.summary,tags:['使用指南','示例'],builtInGuide:g.version});
+   const previous=B();state.books=[book,...previous];
+   if(!persist(null)){state.books=previous;await eraseBook(book.id).catch(console.warn);throw Error('指南保存失败，原有收藏未被修改。')}
+   if(currentPage==='books'&&!dialog.open){render();await openBook(book)}
+   else toast('使用指南已加入长篇藏书。');
+ }catch(error){msgError(error)}
+ finally{guideBusy=false;importBusy=false;button.disabled=false}
+}
+
 function bookRoleNames(b){return state.characters.filter(c=>(b.characterIds||[]).includes(c.id)).map(c=>c.name)}
 function bookRoleLabel(b){const names=bookRoleNames(b);if(names.length)return names.join('、');const raw=String(b.characterName||'').trim();return raw&&!/^(unused|undefined|null)$/i.test(raw)?raw:'未关联角色'}
 function resetBookFilters(){bookRoleFilter='';bookSeriesValue='';bookQueryValue=''}
@@ -353,6 +378,7 @@ function bookCards(){
   const q=bookQueryValue.trim().toLowerCase(),layout=state.settings.bookLayout||'cover',series=bookSeriesValue;
   const list=B().filter(b=>(!bookRoleFilter||(b.characterIds||[]).includes(bookRoleFilter))&&(!series||b.seriesId===series)&&[b.title,b.summary,bookRoleLabel(b),seriesName(b.seriesId),...(b.tags||[])].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.updatedAt-a.updatedAt);
   area.className='vl-book-grid '+(layout==='list'?'vl-list':'');
+   const guide=$('#vlGuideCard');if(guide)guide.hidden=!!bookRoleFilter||!!series||(!!q&&!guide.textContent.toLowerCase().includes(q));
   area.innerHTML=list.map(b=>{const img=safeImageSource(b.coverUrl||b.cover);return `<article class="vl-book-card" data-book-id="${esc(b.id)}"><button class="vl-book-cover" data-vl="read" data-id="${esc(b.id)}" aria-label="阅读 ${esc(b.title)}">${img?`<img loading="lazy" src="${esc(img)}" alt="">`:'<span>✧<br>Violet’s<br>Storybook</span>'}</button><div class="vl-book-info"><button data-vl="read" data-id="${esc(b.id)}" class="vl-book-title">${esc(b.title)}</button><small>${b.chapterCount} 章 · ${Number(b.words||0).toLocaleString()} 字</small><small class="vl-book-roles">${esc(bookRoleLabel(b))} · ${Math.floor(((b.position?.chapter||1)-1+(b.position?.ratio||0))/Math.max(1,b.chapterCount)*100)}%</small>${b.seriesId&&state.series.some(series=>series.id===b.seriesId)?`<small class="vl-book-series">${esc(seriesName(b.seriesId))}</small>`:''}<button data-vl="manage" data-id="${esc(b.id)}" class="pill" aria-label="管理 ${esc(b.title)}">···</button></div></article>`}).join('')||'<div class="empty"><strong>这里还没有符合条件的藏书</strong>'+ (bookRoleFilter||q||series?'请调整筛选条件。':'导入一份酒馆聊天记录，开始阅读。')+'</div>';
 }
 function renderBooks(){
@@ -360,7 +386,7 @@ function renderBooks(){
   if(bookSeriesValue&&!state.series.some(s=>s.id===bookSeriesValue))bookSeriesValue='';
   const area=$('#pageContent');area.innerHTML=headerSection('长篇藏书','', '<button class="button primary" data-vl="import">＋ 导入 JSONL</button>')+
     (role?`<div class="toolbar vl-book-role-filter"><span>正在查看「${esc(role.name)}」明确关联的藏书</span><button type="button" class="pill" data-vl="all-books">查看全部藏书</button></div>`:'')+
-    `<div class="toolbar"><input id="bookQuery" placeholder="搜索书名、角色、标签"><select id="bookSeriesFilter" class="select"><option value="">全部系列</option>${state.series.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select><button class="pill" data-vl="layout">${state.settings.bookLayout==='list'?'切换封面':'切换列表'}</button></div><div id="bookGrid"></div>`;
+    `<div class="toolbar"><input id="bookQuery" placeholder="搜索书名、角色、标签"><select id="bookSeriesFilter" class="select"><option value="">全部系列</option>${state.series.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select><button class="pill" data-vl="layout">${state.settings.bookLayout==='list'?'切换封面':'切换列表'}</button></div>${guideCard()}<div id="bookGrid"></div>`;
   $('#bookQuery').value=bookQueryValue;$('#bookSeriesFilter').value=bookSeriesValue;$('#bookQuery').oninput=bookCards;$('#bookSeriesFilter').onchange=bookCards;bookCards();
 }
 function enhanceBookRelations(){
@@ -961,6 +987,7 @@ document.addEventListener('click',e=>{
  else if(k==='all-books'){resetBookFilters();go('books')}
  else if(k==='layout'){state.settings.bookLayout=state.settings.bookLayout==='list'?'cover':'list';persist(null);render()}
  else if(k==='read'&&b)void openBook(b);
+ else if(k==='read-guide')void openGuide(btn);
  else if(k==='manage'&&b)bookMenu(b);
   else if(k==='edit-book'&&b){$('#bookMenu')?.close();manageBook(b)}
   else if(k==='update-book'&&b){$('#bookMenu')?.close();updateBookDialog(b)}
