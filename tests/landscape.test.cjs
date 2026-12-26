@@ -38,7 +38,12 @@ async function bookPrefs(p,mode){if(await p.locator('#vlTools').isHidden())await
   await p.locator('[data-vl=import]').tap();const form=p.locator('#bookImport form');await form.locator('[name=file]').setInputFiles({name:'landscape-test.jsonl',mimeType:'application/jsonl',buffer:Buffer.from(fixture.map(JSON.stringify).join('\n'))});await form.locator('button[type=submit]').tap();await p.locator('#bookImport').waitFor({state:'detached'});
   const bookId=await p.evaluate(()=>{const b=state.books.find(b=>!b.builtInGuide);b.coverUrl='https://example.test/other-cover.png';state.settings.bookLayout='list';
    // A real rich regex widget, sized to fit portrait but exceed the landscape page.
-   state.regexRules.push({id:'rotation-widget',name:'旋转测试',scope:'books',storyIds:[b.id],enabled:true,findRegex:'/<widget-test>(.*?)<\\/widget-test>/g',replaceString:'<div style="height:790px;background:#242426"><button id="widgetStart" onclick="this.textContent=\'已操作\'">$1</button><button id="widgetEnd" style="display:block;margin-top:690px" onclick="this.textContent=\'页内底部已操作\'">底部</button></div><style>button{padding:8px}</style>'});
+   state.regexRules.push({id:'rotation-widget',name:'旋转测试',scope:'books',storyIds:[b.id],enabled:true,findRegex:'/<widget-test>(.*?)<\\/widget-test>/g',replaceString:`<div style="height:790px;position:relative;background:#242426;color:white">
+     <details id="widgetDetails"><summary id="widgetSummary" style="padding:12px;text-align:right;cursor:pointer">$1</summary>
+     <div style="display:flex;justify-content:flex-end;gap:8px"><button id="widgetStart" onclick="this.textContent='已操作'">操作</button><div id="widgetCustom" style="cursor:pointer;padding:8px" onclick="this.textContent='自定义已操作'">自定义控件</div></div>
+     <p id="widgetText" style="padding:8px">可以选取的测试文字。</p></details>
+     <button id="widgetEnd" style="position:absolute;top:735px;left:0" onclick="this.textContent='页内底部已操作'">底部</button>
+     </div><style>button{padding:8px}</style>`});
    const t=getActiveTheme();t.css='.reader-body{color:#e7d5b2;font-family:serif}.reader-body p{margin:0 0 1.1em}.reader-body table{width:100%;border-collapse:collapse;margin:1em 0}.reader-body td{padding:6px;border:1px solid #54463c}:root{--paper:#171719;--ink:#e7d5b2}';writeActiveThemeSnapshot(t);applyActiveTheme(t);
    if(!persist(null))throw Error('fixture save');render();return b.id});
   await p.route('https://example.test/**',r=>r.abort());assert.equal(await p.locator('.vl-book-card[data-book-id="'+bookId+'"] img').getAttribute('src'),'https://example.test/other-cover.png');assert.equal(await p.locator('.vl-book-card').filter({hasText:'使用指南'}).locator('img').getAttribute('src'),cover);
@@ -61,14 +66,63 @@ async function bookPrefs(p,mode){if(await p.locator('#vlTools').isHidden())await
   const touch=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x:Math.round(x),y:Math.round(y),id:1}]});
   await touch('touchStart',x,y);await touch('touchMove',x-30,y);await touch('touchMove',x-110,y);await p.locator('#vlCurl').waitFor({state:'visible'});await touch('touchEnd',x-110,y);await p.waitForFunction(()=>document.querySelector('#vlCurl').hidden);assert.match(await pageInfo(p),/2 \/ \d+ 页/);
   check('横屏真实触控拖动可触发纸质翻页并正确更新页码');
-  // Scroll the sandboxed tall widget to its end and interact there.
+  // A collapsed template can occupy an entire transparent iframe rectangle.
+  // Use real touch events and verify the target is the iframe, not the gutter.
   const fi=p.frames().find(f=>f!==p.mainFrame()&&f.url()==='about:srcdoc');assert(fi);
-  await p.locator('[data-vl=tools]').tap();await p.locator('#vlJump').evaluate(el=>{const vp=document.querySelector('#vlViewport'),fr=document.querySelector('#vlBody iframe');el.value=String(Math.floor((fr.getBoundingClientRect().left-vp.getBoundingClientRect().left+vp.scrollLeft)/vp.clientWidth));el.dispatchEvent(new Event('input',{bubbles:true}))});await p.locator('[data-vl=tools]').tap();
-  await fi.locator('#widgetEnd').click();assert.equal(await fi.locator('#widgetEnd').innerText(),'页内底部已操作');assert(await fi.evaluate(()=>window.scrollY>0));
-  check('高美化组件底部仍可滚动和真实互动，未被截断');
+  const jumpWidget=async()=>{
+    await p.locator('#vlJump').evaluate(el=>{const vp=document.querySelector('#vlViewport'),fr=document.querySelector('#vlBody iframe');el.value=String(Math.floor((fr.getBoundingClientRect().left-vp.getBoundingClientRect().left+vp.scrollLeft)/vp.clientWidth));el.dispatchEvent(new Event('input',{bubbles:true}))});
+    await fi.evaluate(()=>window.scrollTo(0,0));await p.waitForTimeout(380);
+  };
+  const pageNumber=()=>p.locator('#vlJump').evaluate(el=>+el.value);
+  const point=async(fx=.8,fy=.48)=>{
+    const pt=await p.evaluate(({fx,fy})=>{const vp=document.querySelector('#vlViewport').getBoundingClientRect(),f=document.querySelector('#vlBody iframe'),r=f.getBoundingClientRect(),x=vp.left+vp.width*fx,y=Math.max(vp.top,r.top)+Math.min(vp.height,r.height)*fy;return {x,y,hit:document.elementFromPoint(x,y)===f}},{fx,fy});
+    assert(pt.hit,'gesture must hit actual iframe');return pt;
+  };
+  const changedPage=async(expected)=>{
+    await p.waitForFunction(n=>+document.querySelector('#vlJump').value===n,expected,{timeout:3000});await p.waitForFunction(()=>document.querySelector('#vlCurl').hidden);await p.waitForTimeout(390);
+    assert.equal(await pageNumber(),expected,'exactly one page turn');
+  };
+  const swipe=async(pt,dx,dy=0)=>{
+    await touch('touchStart',pt.x,pt.y);
+    for(let i=1;i<=4;i++){await p.waitForTimeout(24);await touch('touchMove',pt.x+dx*i/4,pt.y+dy*i/4)}
+    await touch('touchEnd',pt.x+dx,pt.y+dy);
+  };
+  await jumpWidget();assert.equal(await fi.locator('#widgetDetails').getAttribute('open'),null);
+  assert(await frame.evaluate(el=>el.srcdoc.includes('violet-storybook-page-gesture-v1')));
+  assert.equal(await frame.getAttribute('sandbox'),'allow-scripts');
+  let old=await pageNumber(),pt=await point();await p.touchscreen.tap(pt.x,pt.y);await changedPage(old+1);
+  await jumpWidget();old=await pageNumber();pt=await point(.2);await p.touchscreen.tap(pt.x,pt.y);await changedPage(old-1);
+  check('折叠状态美化内部空白处左右触控翻页，保留沙盒隔离');
+  await jumpWidget();old=await pageNumber();await fi.locator('#widgetSummary').tap();await p.waitForTimeout(450);
+  // Expansion can repaginate; jump back to the same card before other tests.
+  assert(await fi.locator('#widgetDetails').evaluate(el=>el.open));await jumpWidget();old=await pageNumber();
+  await fi.locator('#widgetStart').tap();assert.equal(await fi.locator('#widgetStart').innerText(),'已操作');
+  await fi.locator('#widgetCustom').tap();assert.equal(await fi.locator('#widgetCustom').innerText(),'自定义已操作');await p.waitForTimeout(400);
+  assert.equal(await pageNumber(),old);check('折叠标题、原生按钮和自定义点击控件不误翻页');
+  pt=await point(.78,.48);await swipe(pt,-120);await changedPage(old+1);
+  await jumpWidget();old=await pageNumber();pt=await point(.25,.48);await swipe(pt,120);await changedPage(old-1);
+  check('展开美化内部实际左右触控滑动，完成仿真翻页');
+  await jumpWidget();old=await pageNumber();pt=await point(.78,.7);await swipe(pt,0,-220);await p.waitForTimeout(500);
+  assert(await fi.evaluate(()=>window.scrollY>0),'vertical touch scrolls tall sandbox');assert.equal(await pageNumber(),old);
+  await fi.locator('#widgetEnd').click();assert.equal(await fi.locator('#widgetEnd').innerText(),'页内底部已操作');
+  check('美化纵向触控滚动和底部操作保留，不触发翻页');
+  await jumpWidget();old=await pageNumber();
+  await fi.evaluate(()=>{const r=document.createRange();r.selectNodeContents(document.querySelector('#widgetText'));const sel=getSelection();sel.removeAllRanges();sel.addRange(r)});
+  // A selected range must not be interpreted as a page gesture. Mouse/touch
+  // may clear the selection natively; a plain short tap still must not turn.
+  pt=await point();await p.touchscreen.tap(pt.x,pt.y);await p.waitForTimeout(400);assert.equal(await pageNumber(),old);
+  await fi.evaluate(()=>getSelection().removeAllRanges());
+  check('文字选择时不会误触翻页');
+  // Unknown or out-of-frame synthetic messages must not turn pages.
+  await p.evaluate(()=>window.postMessage({channel:'violet-storybook-page-gesture-v1',token:'not-a-frame-token',kind:'swipe',x:.8,y:.5,dx:-100},'*'));
+  await p.waitForTimeout(350);assert.equal(await pageNumber(),old);check('拒绝无关窗口伪造的翻页消息');
+  // With the same document open, narrow mobile layout can also turn within
+  // the iframe. No separate fixtures or private story material are required.
+  await p.setViewportSize({width:390,height:780});await p.waitForTimeout(400);await jumpWidget();old=await pageNumber();pt=await point();await p.touchscreen.tap(pt.x,pt.y);await changedPage(old+1);
+  check('手机窄屏的美化内触控翻页正常');
   await p.setViewportSize({width:810,height:1160});await p.waitForTimeout(350);assert.match(await pageInfo(p),/页/);
   assert(await frame.evaluate(el=>Math.abs(el.getBoundingClientRect().height-parseInt(el.style.height))<3));check('转回竖屏正常重新分页并恢复组件完整高度');
-  await bookPrefs(p,'scroll');assert(await p.locator('#vlViewport').evaluate(el=>el.classList.contains('vl-scroll')));assert.equal(await frame.getAttribute('scrolling'),'no');
+  await bookPrefs(p,'scroll');assert(await p.locator('#vlViewport').evaluate(el=>el.classList.contains('vl-scroll')));assert.equal(await frame.getAttribute('scrolling'),'no');assert.equal(await frame.evaluate(el=>el.srcdoc.includes('violet-storybook-page-gesture-v1')),false);
   await p.setViewportSize({width:1160,height:810});await p.waitForTimeout(350);assert(await p.locator('#vlViewport').evaluate(el=>el.classList.contains('vl-scroll')));assert.equal(await p.locator('#vlBody .vl-scroll-block').count(),0);
   await bookPrefs(p,'curl');await p.waitForTimeout(350);assert.match(await pageInfo(p),/页/);assert.deepEqual(errors,[]);
   check('主动滚动模式在横竖屏均保留，可再切回仿真翻页，无 JS 错误');
