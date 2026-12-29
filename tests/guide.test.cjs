@@ -94,7 +94,7 @@ async function oldGuideUpgrade(browser,url){
    await p.locator('#bookImport [name=file]').setInputFiles({name:'storybook-guide.jsonl',mimeType:'application/jsonl',buffer:Buffer.from(chat.map(JSON.stringify).join('\n')+'\n')});
    await p.locator('#bookImport [name=thinking]').selectOption('hide');await p.locator('#bookImport [type=submit]').tap();await p.locator('#bookImport').waitFor({state:'detached'});
    const id=await p.evaluate(async()=>{
-     const b=state.books[0];Object.assign(b,{title:'Violet’s Storybook 使用指南',builtInGuide:1,coverUrl:'https://violet196.x02.me/i/m5D2tAh.jpg',summary:'我的指南简介',position:{chapter:1,page:0,ratio:0},bodyRevision:1});
+     const b=state.books[0];Object.assign(b,{title:'Violet’s Storybook 使用指南',builtInGuide:1,coverUrl:'https://violet196.x02.me/i/m5D2tAh.jpg',summary:'我的指南简介',position:{chapter:1,page:0,ratio:0}});
      state.stars=[{id:'old-guide-bookmark',kind:'book',type:'bookmark',sourceId:b.id,chapter:3,ratio:.25,text:'旧书签'}];
      const db=await new Promise(ok=>{const r=indexedDB.open('violet-storybook-books-v1');r.onsuccess=()=>ok(r.result)});
      await new Promise((ok,no)=>{const tx=db.transaction('chapters','readwrite'),store=tx.objectStore('chapters');
