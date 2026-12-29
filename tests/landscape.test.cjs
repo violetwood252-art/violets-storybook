@@ -19,7 +19,7 @@ const fixture=[
 ];
 async function tapNav(p){await p.locator('[data-page=books]').tap()}
 async function pageInfo(p){return p.locator('#vlProgress').innerText()}
-async function closeReader(p){if(await p.locator('#vlTools').isHidden())await p.locator('[data-vl=tools]').tap();await p.locator('[data-vl=close-reader]').tap();await p.locator('#readerDialog').waitFor({state:'hidden'})}
+async function closeReader(p){if(await p.locator('#vlTools').isHidden())await p.locator('[data-vl=tools]').tap();await p.locator('[data-vl=close-reader]').tap();await p.locator('#readerDialog').waitFor({state:'hidden'});await p.waitForFunction(()=>document.querySelector('#vlReader')?.hidden===true)}
 async function bookPrefs(p,mode){if(await p.locator('#vlTools').isHidden())await p.locator('[data-vl=tools]').tap();await p.locator('[data-vl=prefs]').tap();await p.locator('#bookPrefs [name=mode]').selectOption(mode);await p.locator('#bookPrefs button[type=submit],#bookPrefs form .button.primary').tap();await p.locator('#bookPrefs').waitFor({state:'detached'});await p.locator('#vlBody h1').waitFor({state:'attached'});if(await p.locator('#vlTools').isVisible())await p.locator('[data-vl=tools]').tap()}
 (async()=>{
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port+'/';
