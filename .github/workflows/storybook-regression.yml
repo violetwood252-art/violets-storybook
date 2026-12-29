@@ -5,6 +5,7 @@ on:
       - 'storybook-library-upgrade'
       - 'storybook-capacity-upgrade'
       - 'storybook-chapter-edit-upgrade'
+      - 'storybook-guide-content-upgrade'
   workflow_dispatch:
 permissions:
   contents: read

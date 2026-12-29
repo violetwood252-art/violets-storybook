@@ -396,6 +396,56 @@ function guideCard(){
  if(!g||existingGuide())return '';
  return '<article id="vlGuideCard" class="panel" style="margin-bottom:14px"><div class="list-row"><div class="list-icon">▤</div><div class="list-main"><strong>'+esc(g.title)+'</strong><small>'+esc(g.summary)+'</small></div><button type="button" class="pill" data-vl="read-guide">阅读指南</button></div></article>';
 }
+// Update only the built-in guide on its next open. Keep the logical book ID,
+ // chapter numbering, bookmarks, user metadata, and all customized editions.
+async function refreshGuide(b){
+ const g=window.VioletStorybookGuide;
+ if(!g||b.builtInGuide!==1||Number(b.guideContentVersion||1)>=g.contentVersion||guideBusy||importBusy||backupBusy)return b;
+ guideBusy=importBusy=true;
+ const owner=state;
+ let staged=null;
+ try{return await withBookWrite(async()=>{
+   assertBookCurrent(b);
+   const oldId=bookDataId(b),initial=localStorage.getItem(KEY);
+   // A user who appended or removed chapters has made a different edition.
+   const file=g.makeFile();
+   const desiredCount=(await file.text()).trim().split('\n').length-1;
+   if(b.chapterCount!==desiredCount)return b;
+   const source=await physicalRows(oldId,1,b.chapterCount);
+   if(source.length!==desiredCount)return b;
+   const replace=[];
+   for(const row of source){
+     if(row.number!==replace.length+1)throw Error('指南章节序号不完整，原版保留。');
+     const original=row.message;
+     const custom=['revisedText','previousText','draftText','exportHashes'].some(k=>Object.hasOwn(row,k))||(row.before||[]).length||original?.swipes?.length||original?.name!=='Storybook Guide';
+     replace.push(!custom&&await g.isLegacyChapter(row.number,original?.mes));
+   }
+   if(!replace.some(Boolean))return b;
+   ({book:staged}=await stageBook(file,{title:g.title,thinking:'hide',showUser:false,cleanTags:[]}));
+   const next=await physicalRows(staged.id,1,desiredCount);
+   if(next.length!==desiredCount)throw Error('新版指南写入不完整。');
+   const rows=source.map((row,i)=>{
+     if(!replace[i])return {...row,bookId:staged.id};
+     const fresh=next[i],defaultTitle=titleOf(row.message.mes,row.number);
+     return {...fresh,title:row.title===defaultTitle?fresh.title:row.title};
+   });
+   await writeChapters(rows);
+   // No metadata or generation may have moved while the new guide was staged.
+   if(state!==owner||bookBy(b.id)!==b||localStorage.getItem(KEY)!==initial)throw Error('收藏已变化，请稍后重新打开指南。');
+   assertBookCurrent(b);
+   const previous=B(),retired=state.retiredBookData;
+   const updated={...b,chapterStorageId:staged.id,guideContentVersion:g.contentVersion,words:rows.reduce((sum,row)=>sum+row.words,0),bodyRevision:Number(b.bodyRevision||0)+1,coverUrl:GUIDE_COVER};
+   if(b.summary==='从第一次收藏到离线备份：一本可翻页、查目录、练习摘星和书签的原创操作指南。')updated.summary=g.summary;
+   state.books=previous.map(x=>x===b?updated:x);
+   state.retiredBookData=[...(Array.isArray(retired)?retired:[]),{id:oldId,bookId:b.id,count:b.chapterCount}];
+   let saved=false;publishingBookUpdate=true;try{saved=persist(null)}finally{publishingBookUpdate=false}
+   if(!saved){state.books=previous;if(retired===undefined)delete state.retiredBookData;else state.retiredBookData=retired;throw Error('指南更新未保存，旧版仍可阅读。')}
+   staged=null;cache.clear();chapterCache.clear();render();
+   toast(replace.every(Boolean)?'使用指南已经更新。':'使用指南已更新，已保留你修改过的章节。');
+   return updated;
+ })}catch(error){if(staged)await eraseBook(staged.id).catch(console.warn);console.warn('指南更新暂未完成：',error);toast('指南更新暂未完成，已保留旧版。');return b}
+ finally{guideBusy=importBusy=false}
+}
 async function openGuide(button){
  if(guideBusy||importBusy||backupBusy)return;
  const existing=existingGuide();if(existing){await openBook(existing);return}
@@ -405,7 +455,7 @@ async function openGuide(button){
    const {book}=await stageBook(g.makeFile(),{title:g.title,thinking:'hide',showUser:false,cleanTags:[]});
    if(state!==owner){await eraseBook(book.id);throw Error('收藏已变更，请重新打开指南。')}
    if(existingGuide()){await eraseBook(book.id);return}
-   Object.assign(book,{summary:g.summary,tags:['使用指南','示例'],builtInGuide:g.version,coverUrl:GUIDE_COVER});
+   Object.assign(book,{summary:g.summary,tags:['使用指南','示例'],builtInGuide:g.version,guideContentVersion:g.contentVersion,coverUrl:GUIDE_COVER});
    const previous=B();state.books=[book,...previous];
    if(!persist(null)){state.books=previous;await eraseBook(book.id).catch(console.warn);throw Error('指南保存失败，原有收藏未被修改。')}
    if(currentPage==='books'&&!dialog.open){render();await openBook(book)}
@@ -639,6 +689,11 @@ function applyBookTheme(b){
 function closeBookTheme(){document.getElementById('vlBookTheme')?.remove()}
 async function openBook(b,n=b.position?.chapter||1,location=null){
  if(!b)return;
+ if(b.builtInGuide===1&&Number(b.guideContentVersion||1)<(window.VioletStorybookGuide?.contentVersion||1)){
+   if(guideBusy)return;
+   const owner=state;b=await refreshGuide(b);if(state!==owner||!bookBy(b.id))return;
+ }
+
  const el=bookUI();if(session)savePosition();
  closeBookTheme();applyBookTheme(b);
  session={book:b,number:0,page:0,mode:b.mode||'curl',version:-1,loading:true,turning:false,ratio:0,seq:++job};

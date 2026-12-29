@@ -187,6 +187,7 @@ async function seriesDeleteRegression(browser,url,viewport){
   await p.locator('#bookImport [name=file]').setInputFiles({name:'series-test.jsonl',mimeType:'text/plain',buffer:Buffer.from(fixture)});await p.locator('#bookImport button[type=submit]').tap();await p.waitForFunction(()=>state.books?.length===1);await p.locator('#bookImport').waitFor({state:'detached'});
   await p.evaluate(async()=>{
    const s=state.stories[0],b=state.books[0],series=state.series.find(x=>x.id==='ser-hogwarts');
+   state.series.push({id:'test-empty-series',name:'测试用空系列',themeId:''});
    series.name='需要删除的超长系列名称用于检查窄屏不会溢出';series.description='系列简介';series.avatarStoryId=s.id;series.themeId=state.themes[0].id;
    const picture='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=';
    Object.assign(s,{seriesId:series.id,summary:'独立简介',body:'当前正文',raw:'原始正文',history:[{body:'历史正文'}],cover:picture,coverUrl:'',readProgress:61,themeId:state.themes[0].id,characterIds:[state.characters[0].id]});
@@ -203,7 +204,7 @@ async function seriesDeleteRegression(browser,url,viewport){
   const chapters=()=>p.evaluate(async()=>{const b=state.books[0],db=await new Promise(ok=>{const r=indexedDB.open('violet-storybook-books-v1');r.onsuccess=()=>ok(r.result)});const result=await new Promise(ok=>{const r=db.transaction('chapters').objectStore('chapters').getAll();r.onsuccess=()=>ok(r.result)});db.close();return result});
   const before=await snapshot(),beforeChapters=await chapters();assert.equal(beforeChapters.length,2);
   await p.locator('[data-page=series]').tap();
-  const del=p.locator('[data-action=violet-delete-series][data-id=ser-hogwarts]'),empty=p.locator('[data-action=violet-delete-series][data-id=ser-finn]');
+  const del=p.locator('[data-action=violet-delete-series][data-id=ser-hogwarts]'),empty=p.locator('[data-action=violet-delete-series][data-id=test-empty-series]');
   const panel=del.locator('xpath=ancestor::*[contains(@class,"panel")][1]');
   const controls=panel.locator('.violet-series-actions');
   assert.equal(await controls.locator('button').count(),4);
@@ -218,7 +219,7 @@ async function seriesDeleteRegression(browser,url,viewport){
   await del.tap();await del.waitFor({state:'detached'});const expected=structuredClone(before);expected.series=expected.series.filter(s=>s.id!=='ser-hogwarts');expected.stories[0].seriesId='';expected.books[0].seriesId='';
   assert.deepEqual(await snapshot(),expected);assert.deepEqual(await chapters(),beforeChapters);check(viewport.width+'px 确认删除仅改变分类，真实 IndexedDB 章节不变');
   accept=false;await empty.tap();assert.match(messages.at(-1),/0 篇番外、0 本藏书/);assert(await empty.isVisible());
-  accept=true;await empty.tap();await empty.waitFor({state:'detached'});expected.series=expected.series.filter(s=>s.id!=='ser-finn');assert.deepEqual(await snapshot(),expected);
+  accept=true;await empty.tap();await empty.waitFor({state:'detached'});expected.series=expected.series.filter(s=>s.id!=='test-empty-series');assert.deepEqual(await snapshot(),expected);
   await p.reload();await p.locator('#accessGate').waitFor({state:'hidden'});await p.locator('[data-page=stories]').tap();assert.match(await p.locator('.story-card').first().innerText(),/未分类/);
   await p.locator('[data-page=books]').tap();assert.equal(await p.locator('.vl-book-card').count(),1);assert.equal(await p.locator('#bookSeriesFilter option[value=ser-hogwarts]').count(),0);assert.deepEqual(await snapshot(),expected);assert.deepEqual(await chapters(),beforeChapters);
   const media=await p.evaluate(async()=>[...new Uint8Array(await (await getAudioRecord('series-test-media')).blob.arrayBuffer())]);assert.deepEqual(media,[4,8,12]);await p.locator('[data-page=series]').tap();assert.equal(await p.locator('[data-action=violet-delete-series]').count(),0);assert.deepEqual(errors,[]);check(viewport.width+'px 空系列删除、刷新后原文封面角色书签摘星配乐和进度完整');
