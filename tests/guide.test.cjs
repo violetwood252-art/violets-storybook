@@ -86,7 +86,7 @@ async function oldGuideUpgrade(browser,url){
    const rs=await new Promise(ok=>{const r=db.transaction('chapters').objectStore('chapters').index('bookId').getAll(b.chapterStorageId||b.id);r.onsuccess=()=>ok(r.result)});db.close();return rs;
  });
  const open=async()=>{await p.locator('[data-page=books]').tap();await p.locator('.vl-book-cover').first().tap();await p.locator('#readerDialog').waitFor({state:'visible'});await p.locator('#vlBody h1').waitFor({state:'attached'})};
- const close=async()=>{await p.locator('[data-vl=tools]').tap();await p.locator('[data-vl=close-reader]').tap();await p.locator('#readerDialog').waitFor({state:'hidden'})};
+ const close=async()=>{await p.locator('[data-vl=tools]').tap();await p.locator('[data-vl=close-reader]').tap();await p.locator('#readerDialog').waitFor({state:'hidden'});await p.waitForFunction(()=>document.querySelector('#vlReader')?.hidden===true)};
  try{
    assert.equal(await p.evaluate(()=>state.series.length),2);assert.equal(await p.evaluate(()=>state.stories[0].body),'用户亲自写过的示例内容');
    await p.locator('[data-page=books]').tap();await p.locator('[data-vl=import]').tap();
