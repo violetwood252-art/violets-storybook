@@ -1,0 +1,46 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{webcrypto}=require('node:crypto');
+const source=fs.readFileSync('library-upgrade.js','utf8');
+(async()=>{
+ const records=new Map(),state={books:[],stars:[]};let seq=0;const ctx={console,window:{},navigator:{locks:{request:(_,f)=>f()}},KEY:'k',state,$:()=>({}),TextEncoder,TextDecoderStream,Blob,File,Map,Set,Date,Math,JSON,structuredClone,crypto:webcrypto,uid:()=> 'book-'+ ++seq,persist:()=>true,askForPersistentStorage:async()=>{},toast:()=>{},setTimeout,clearTimeout,records};
+ vm.createContext(ctx);
+ // Extract the actual functions without wiring up the DOM; mock only IndexedDB.
+ const end=source.indexOf('function bookUI()'),extra=source.slice(source.indexOf('function validateChapterEdition('),source.indexOf('function moreBook('));
+ const waste=source.slice(source.indexOf('async function chapterWaste('),source.indexOf('async function storageDialog('));
+ vm.runInContext(source.slice(0,end)+'\n'+extra+'\n'+waste+`
+ writeChapters=async rows=>{for(const row of rows)records.set(row.bookId+'#'+row.number,structuredClone(row))};
+ physicalRows=async(id,a,b)=>[...records.values()].filter(r=>r.bookId===id&&r.number>=a&&r.number<=b).sort((a,b)=>a.number-b.number).map(r=>structuredClone(r));
+ eraseBook=async id=>{for(const k of records.keys())if(k.startsWith(id+'#'))records.delete(k)};
+ globalThis.api={stageBook,compareBookUpdate,preserveAppendPrefix,stageSlimBook,reviseChapter,currentChapterMessage,buildChatJSONL,chapterWaste,validateChapterEdition,cleanMessage,chapterMetrics,exportChatHeader};})();`,ctx);
+ const api=ctx.api;const file=messages=>new File([messages.map(x=>JSON.stringify(x)).join('\n')+'\n'],'test.jsonl');
+ const header={user_name:'U',character_name:'C',chat_metadata:{scenario:'sample',integrity:'old'}};
+ const u={name:'U',is_user:true,mes:'用户 1'};
+ const c={name:'C',mes:'原文<details>清除</details>',send_date:'x',swipe_id:1,swipes:['备用','原文<details>清除</details>'],extra:{display_text:'旧展示',token_count:12}};
+ const tail={name:'U',is_user:true,mes:'末尾 U'};
+ const opts={thinking:'remove',cleanTags:['details'],showUser:false,title:'sample'};
+ const {book}=await api.stageBook(file([header,u,c,tail]),opts),key=book.id+'#1';state.books.push(book);
+ assert.equal(book.chapterCount,1);assert.equal(records.get(key).message.mes,'原文');assert.equal(book.tail[0].mes,'末尾 U');
+ const pristine=structuredClone(records.get(key));let row=api.reviseChapter(pristine,'润色甲',book.thinking);
+ assert.equal(row.message.mes,'原文');assert.equal(row.previousText,'原文');assert.equal(api.currentChapterMessage(row).swipes[1],'润色甲');assert.equal(api.currentChapterMessage(row).extra.display_text,undefined);
+ row=api.reviseChapter(row,'润色乙',book.thinking);assert.equal(row.previousText,'润色甲');row.draftText='未保存';row.title='手动章名';records.set(key,row);
+ assert.equal((await api.chapterWaste()).history,1);assert.equal((await api.chapterWaste()).drafts,1);
+ console.log('PASS edition, one previous version, draft, selected swipe and original preservation');
+ const lean=await api.buildChatJSONL(book,false),polish=await api.buildChatJSONL(book,true);
+ const decode=async blob=>(await blob.text()).trim().split('\n').map(JSON.parse),leanRows=await decode(lean.blob),polishedRows=await decode(polish.blob);
+ assert.equal(leanRows[2].mes,'原文');assert.equal(polishedRows[2].mes,'润色乙');assert.equal(polishedRows[2].swipes[0],'备用');assert.equal(polishedRows[2].swipes[1],'润色乙');assert.equal(polishedRows[1].mes,'用户 1');assert.equal(polishedRows[3].mes,'末尾 U');assert.equal(polishedRows[0].chat_metadata.scenario,'sample');assert.equal(polishedRows[0].chat_metadata.integrity,undefined);assert.equal(polish.fingerprints.length,1);assert(!JSON.stringify(polishedRows).includes('未保存'));
+ row={...row,exportHashes:[polish.fingerprints[0].hash]};records.set(key,row);
+ console.log('PASS two export modes, ST-compatible header, hidden user, trailing user, no local draft or metadata');
+ const later=api.reviseChapter(row,'润色丙',book.thinking);records.set(key,later);
+ const newChar={name:'C',mes:'第 2 章<details>删除</details>'};
+ const next=(await api.stageBook(file([...polishedRows,newChar]),opts)).book;
+ const diff=await api.compareBookUpdate(book,next);assert.equal(diff.added,1);assert.equal(diff.polished,1);await api.preserveAppendPrefix(book,next);
+ assert.equal(records.get(next.id+'#1').revisedText,'润色丙');assert.equal(records.get(next.id+'#1').title,'手动章名');assert.equal(records.get(next.id+'#1').message.mes,'原文');assert.equal(records.get(next.id+'#2').before[0].mes,'末尾 U');assert.equal(records.get(next.id+'#2').message.mes,'第 2 章');
+ const same=(await api.stageBook(file([header,u,c,tail]),opts)).book;const noChange=await api.compareBookUpdate(book,same);assert.equal(noChange.added,0);assert.equal(noChange.tailChanged,false);
+ const conflict=(await api.stageBook(file([header,u,{...c,swipes:['备用','不一致'],mes:'不一致'},tail,newChar]),opts)).book;
+ await assert.rejects(()=>api.compareBookUpdate(book,conflict),/第 1 章/);assert.equal(records.get(key).revisedText,'润色丙');
+ const tailOnly=(await api.stageBook(file([header,u,c,tail,{name:'U',is_user:true,mes:'新增 U'}]),opts)).book;assert.equal((await api.compareBookUpdate(book,tailOnly)).tailChanged,true);
+ console.log('PASS strict append, prior exported version accepted, existing text/title preserved, duplicate and conflict rejected, tail-only update');
+ const edited={...records.get(key),revisedText:'润色<archive>删除</archive>',previousText:'历史<archive>删除</archive>',draftText:'草稿<archive>删除</archive>'};records.set(key,edited);
+ const slim=await api.stageSlimBook(book,'remove',['details','archive']);const slimRow=records.get(slim.id+'#1');assert.equal(slimRow.revisedText,'润色');assert.equal(slimRow.previousText,'历史');assert.equal(slimRow.draftText,'草稿');assert.equal(records.get(key).revisedText,edited.revisedText);assert.equal(slimRow.message.mes,'原文');
+ assert.throws(()=>api.validateChapterEdition({...row,exportHashes:['bad']}),/识别/);
+ console.log('PASS explicit second slimming preserves edited text variant; original is not changed during preview');
+})().catch(e=>{console.error(e);process.exitCode=1});
