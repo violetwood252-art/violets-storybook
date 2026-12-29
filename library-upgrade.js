@@ -16,7 +16,7 @@ const basePersist=persist;
 persist=function(msg){
  if(!publishingBookUpdate){
    try{const saved=JSON.parse(localStorage.getItem(KEY)||'{}'),current=new Map((saved.books||[]).map(b=>[b.id,b]));
-     if(B().some(b=>current.has(b.id)&&(bookDataId(current.get(b.id))!==bookDataId(b)||!bookSourcePolicyMatches(current.get(b.id),b)))){toast('另一页面已更新藏书或清理设置，请刷新后再保存。若有未保存文字，请先复制。');return false}
+     if(B().some(b=>current.has(b.id)&&(bookDataId(current.get(b.id))!==bookDataId(b)||!bookSourcePolicyMatches(current.get(b.id),b)||(current.get(b.id).chapterCount!==b.chapterCount)||Number(current.get(b.id).bodyRevision||0)!==Number(b.bodyRevision||0)))){toast('另一页面已更新藏书或清理设置，请刷新后再保存。若有未保存文字，请先复制。');return false}
    }catch{}
  }
  return basePersist(msg);
@@ -53,14 +53,14 @@ async function eraseBook(id){
   await end;
   for(const k of chapterCache.keys())if(k.startsWith(id+'#'))chapterCache.delete(k);
 }
-async function* lines(file){
+async function* lines(file,maxLine=MAX_LINE){
   const reader=file.stream().pipeThrough(new TextDecoderStream()).getReader();
   let rest='',line=0;
   try{while(true){const {done,value}=await reader.read();if(done)break;rest+=value;
-      let i;while((i=rest.indexOf('\n'))>=0){const next=rest.slice(0,i);rest=rest.slice(i+1);if(next.length>MAX_LINE)throw Error('第 '+(line+1)+' 行过大');yield [++line,next.replace(/\r$/,'')]}
-      if(rest.length>MAX_LINE)throw Error('聊天记录单行超过 8 MB');
+      let i;while((i=rest.indexOf('\n'))>=0){const next=rest.slice(0,i);rest=rest.slice(i+1);if(next.length>maxLine)throw Error('第 '+(line+1)+' 行过大');yield [++line,next.replace(/\r$/,'')]}
+      if(rest.length>maxLine)throw Error('聊天记录单行超过大小上限');
     }
-    if(rest.trim())yield [++line,rest];
+    if(rest.length>maxLine)throw Error('聊天记录单行超过大小上限');if(rest.trim())yield [++line,rest];
   }finally{await reader.cancel().catch(()=>{})}
 }
 // Clean only explicitly chosen, complete source tags; no regex supplied by the user is executed.
@@ -152,7 +152,28 @@ function cleanMessage(m,mode,stats,tags=[]){
  if(Array.isArray(m.swipe_info))obj.swipe_info=m.swipe_info;
  if(typeof m.reasoning==='string')obj.reasoning=m.reasoning;
  if(typeof m.thinking==='string')obj.thinking=m.thinking;
+ for(const k of ['title','gen_started','gen_finished','force_avatar','original_avatar'])if(m[k]!==undefined)obj[k]=m[k];
  return cleanSourceMessage(obj,mode,tags,stats);
+}
+function currentChapterText(row){return typeof row.revisedText==='string'?row.revisedText:row.message.mes}
+function currentChapterMessage(row){
+ const m={...row.message,mes:currentChapterText(row)};
+ if(typeof row.revisedText==='string'){
+   const cleanDisplay=extra=>{if(!extra||typeof extra!=='object')return extra;const result={...extra};delete result.display_text;delete result.token_count;return result};
+   if(m.extra)m.extra=cleanDisplay(m.extra);
+   if(Array.isArray(m.swipes)&&m.swipes.length){
+     m.swipe_id=Number.isInteger(m.swipe_id)&&m.swipe_id>=0&&m.swipe_id<m.swipes.length?m.swipe_id:Math.max(0,m.swipes.indexOf(row.message.mes));
+     m.swipes=[...m.swipes];m.swipes[m.swipe_id]=m.mes;
+     if(Array.isArray(m.swipe_info)){m.swipe_info=[...m.swipe_info];const info=m.swipe_info[m.swipe_id];if(info)m.swipe_info[m.swipe_id]={...info,extra:cleanDisplay(info.extra)}}
+   }
+ }
+ return m;
+}
+function chapterMetrics(row,mode){const text=readingText(currentChapterMessage(row),mode);row.excerpt=plain(text).slice(0,100);row.words=plain(text).replace(/\s/g,'').length;return row}
+function reviseChapter(row,text,mode){
+ const result={...row};const prior=currentChapterText(row);delete result.draftText;
+ if(text!==prior){result.previousText=prior;if(text===row.message.mes)delete result.revisedText;else result.revisedText=text}
+ return chapterMetrics(result,mode);
 }
 function readingText(m,mode){return mode==='keep'?m.mes:stripThinking(m.mes)}
 function titleOf(t,n){const m=String(t).match(/^\s{0,3}#{1,6}\s+([^\n]+)|<!--\s*\[?opening_title::\s*([^\n<>]+?)\s*-->/m);return (m?.[1]||m?.[2]||'第 '+n+' 章').trim().slice(0,120)}
@@ -177,7 +198,7 @@ async function stageBook(file,opts,progress){
       if(!raw.trim())continue;
       let m;try{m=JSON.parse(raw.replace(/^\uFEFF/,''))}catch{throw Error('JSONL 第 '+line+' 行格式错误，未导入不完整藏书。')}
       if(!m||typeof m!=='object'||Array.isArray(m))throw Error('JSONL 第 '+line+' 行不是消息对象。');
-      if(!Object.hasOwn(m,'mes')){if(!seen)header={name:m.character_name||'',user:m.user_name||''};continue}
+      if(!Object.hasOwn(m,'mes')){if(!seen)header={name:m.character_name||'',user:m.user_name||'',chatHeader:{user_name:String(m.user_name||'unused'),character_name:String(m.character_name||'unused'),...(typeof m.create_date==='string'?{create_date:m.create_date}:{}),chat_metadata:m.chat_metadata&&typeof m.chat_metadata==='object'&&!Array.isArray(m.chat_metadata)?m.chat_metadata:{}}};continue}
       if(typeof m.mes!=='string')throw Error('第 '+line+' 行正文不是文字。');
       seen++;
       const clean=cleanMessage(m,opts.thinking,stats,cleanTags);
@@ -187,7 +208,7 @@ async function stageBook(file,opts,progress){
     }
     if(!n)throw Error('没有找到 Char 回复，未创建空藏书。');
     if(rows.length)await writeChapters(rows);
-    const book={id,title:opts.title||file.name.replace(/\.jsonl$/i,''),summary:'',seriesId:'',characterIds:[],characterName:header.name||lastName,tags:[],cover:'',coverUrl:'',themeId:'',chapterCount:n,words,thinking:opts.thinking,cleanTags,showUser:opts.showUser,tail:before,createdAt:Date.now(),updatedAt:Date.now(),position:{chapter:1,page:0,ratio:0},mode:'curl'};
+    const book={id,title:opts.title||file.name.replace(/\.jsonl$/i,''),summary:'',seriesId:'',characterIds:[],characterName:header.name||lastName,chatHeader:header.chatHeader||{user_name:header.user||'unused',character_name:header.name||lastName||'unused',chat_metadata:{}},tags:[],cover:'',coverUrl:'',themeId:'',chapterCount:n,words,thinking:opts.thinking,cleanTags,showUser:opts.showUser,tail:before,createdAt:Date.now(),updatedAt:Date.now(),position:{chapter:1,page:0,ratio:0},mode:'curl'};
     return {book,stats};
   }catch(err){await eraseBook(id).catch(console.warn);throw err}
 }
@@ -204,41 +225,55 @@ function stableMessage(value){
  return JSON.stringify(value);
 }
 function sameMessages(a,b){return stableMessage(a)===stableMessage(b)}
-// Compact, conservative checks for chapters that moved to a different ordinal.
-// Only unique identities count; repeated boilerplate must not trigger false alarms.
-function rowIdentities(row){
- const m=row.message,value=String(m.name||'')+'\u0000'+String(m.mes||'');let h1=2166136261,h2=5381;
- for(let i=0;i<value.length;i++){const c=value.charCodeAt(i);h1=Math.imul(h1^c,16777619);h2=Math.imul(h2,33)^c}
- const keys=['text:'+value.length+':'+(h1>>>0)+':'+(h2>>>0)];if(m.send_date)keys.push('date:'+m.name+':'+m.send_date);return keys;
+// Compare original cleaned chat payload, never the local display text alone.
+function messageIdentity(m){return {name:String(m.name||''),mes:String(m.mes??''),is_user:!!m.is_user,is_system:!!m.is_system,send_date:String(m.send_date||''),...(Array.isArray(m.swipes)?{swipes:m.swipes,swipe_id:Number.isInteger(m.swipe_id)?m.swipe_id:0}:{})}}
+const identityList=rows=>rows.map(messageIdentity);
+function sameChatMessages(a,b){return sameMessages(identityList(a),identityList(b))}
+function sourceMatch(row,after){return sameChatMessages([...(row.before||[]),row.message],[...(after.before||[]),after.message])}
+async function rowDigest(row,message=row.message){const payload=stableMessage(identityList([...(row.before||[]),message]));const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload));return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('')}
+async function matchesAppendPrefix(old,row,after){
+ if(sourceMatch(row,after))return true;
+ if(typeof row.revisedText==='string'){
+   const cleaned=cleanSourceMessage(currentChapterMessage(row),old.thinking,bookCleanTags(old));
+   if(sameChatMessages([...(row.before||[]),cleaned],[...(after.before||[]),after.message]))return true;
+ }
+ return Array.isArray(row.exportHashes)&&row.exportHashes.length>0&&row.exportHashes.includes(await rowDigest(after));
 }
-function indexIdentity(index,row){for(const key of rowIdentities(row))index.set(key,index.has(key)?0:row.number)}
-
+function assertBookCurrent(b){
+ const saved=JSON.parse(localStorage.getItem(KEY)||'{}').books?.find(x=>x.id===b.id);
+ if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount||!bookSourcePolicyMatches(saved,b)||Number(saved.bodyRevision||0)!==Number(b.bodyRevision||0))throw Error('藏书在其他页面已变化，请刷新后再试。');
+}
+const withBookWrite=fn=>navigator.locks?.request?navigator.locks.request('violet-storybook-book-write',fn):fn();
+// Stage a complete generation; overwrite ONLY the staged prefix with the exact current rows,
+// including polish, titles, drafts and history. Publish the generation via one metadata write.
 async function compareBookUpdate(old,next,progress){
  if(next.chapterCount<old.chapterCount)throw Error('新文件只有 '+next.chapterCount+' 章，比当前 '+old.chapterCount+' 章短。为保护已有章节，已停止更新。');
- const oldId=bookDataId(old),newId=next.id,diff={added:next.chapterCount-old.chapterCount,changed:0,matched:0,anchored:0,examples:[],tailChanged:false},oldIdentities=new Map(),newIdentities=new Map();
+ const oldId=bookDataId(old),newId=next.id,diff={added:next.chapterCount-old.chapterCount,changed:0,polished:0,tailChanged:false};
+ let words=0;
  for(let first=1;first<=old.chapterCount;first+=48){
-   const last=Math.min(old.chapterCount,first+47),a=await physicalRows(oldId,first,last),b=await physicalRows(newId,first,last),updates=[];
+   const last=Math.min(old.chapterCount,first+47),a=await physicalRows(oldId,first,last),b=await physicalRows(newId,first,last);
    if(a.length!==last-first+1||b.length!==a.length)throw Error('章节记录缺失，已停止更新。');
    for(let i=0;i<a.length;i++){
      const before=a[i],after=b[i];if(before.number!==after.number||before.number!==first+i)throw Error('章节序号异常，已停止更新。');
-     indexIdentity(oldIdentities,before);indexIdentity(newIdentities,after);
-     const equivalent=sameMessages([before.message,before.before],[after.message,after.before]);
-     if(equivalent)diff.matched++;
-     else{diff.changed++;if(diff.examples.length<8)diff.examples.push(before.number)}
-     if(before.message.send_date&&before.message.send_date===after.message.send_date&&before.message.name===after.message.name)diff.anchored++;
-     // Preserve a manual chapter title; ordinary derived titles may follow an edited response.
-     const custom=before.title!==titleOf(readingText(before.message,old.thinking),before.number);
-     if((equivalent||custom)&&after.title!==before.title){after.title=before.title;updates.push(after)}
+     if(!await matchesAppendPrefix(old,before,after))throw Error('第 '+before.number+' 章与原始聊天或已导出的润色版不一致，可能发生了修改、删除或顺序发生移动。已停止续更，请另行导入为新藏书。');
+     if(typeof before.revisedText==='string')diff.polished++;
+     words+=before.words;
    }
-   if(updates.length)await writeChapters(updates);progress?.(last);
+   progress?.(last);
  }
- for(let first=old.chapterCount+1;first<=next.chapterCount;first+=48)for(const row of await physicalRows(newId,first,Math.min(next.chapterCount,first+47)))indexIdentity(newIdentities,row);
- if(diff.changed&&[...oldIdentities].some(([key,n])=>n>0&&newIdentities.get(key)>0&&newIdentities.get(key)!==n))throw Error('检测到已有章节顺序发生移动。为避免书签和摘星错位，请另行导入为新藏书。');
- // A previous trailing user/system message can become the first new chapter's preceding context.
- if(diff.added){const row=(await physicalRows(newId,old.chapterCount+1,old.chapterCount+1))[0];diff.tailChanged=!sameMessages(old.tail||[],(row?.before||[]).slice(0,(old.tail||[]).length))}
- else diff.tailChanged=!sameMessages(old.tail||[],next.tail||[]);
- if(diff.changed&&diff.matched===0&&diff.anchored===0)throw Error('无法确认这是同一段聊天（没有相同章节或发送时间）。请核对文件，或另行导入为新藏书。');
+ const tail=old.tail||[],incoming=diff.added?(await physicalRows(newId,old.chapterCount+1,old.chapterCount+1))[0]?.before||[]:next.tail||[];
+ if(incoming.length<tail.length||!sameChatMessages(tail,incoming.slice(0,tail.length)))throw Error('已有末尾聊天内容发生变化，已停止续更。');
+ diff.tailChanged=!diff.added&&incoming.length>tail.length;
+ for(let first=old.chapterCount+1;first<=next.chapterCount;first+=48)for(const row of await physicalRows(newId,first,Math.min(next.chapterCount,first+47)))words+=row.words;
+ diff.words=words;
  return diff;
+}
+async function preserveAppendPrefix(old,next){
+ for(let first=1;first<=old.chapterCount;first+=48){
+   const last=Math.min(old.chapterCount,first+47),rows=await physicalRows(bookDataId(old),first,last);
+   if(rows.length!==last-first+1||rows.some((row,i)=>row.number!==first+i))throw Error('原藏书章节缺失，未更新。');
+   await writeChapters(rows.map(row=>({...row,bookId:next.id})));
+ }
 }
 function updateBookDialog(b){
  if(importBusy||backupBusy)return;let staged=null,diff=null,busy=false,initialMain=null;
@@ -252,23 +287,27 @@ function updateBookDialog(b){
    busy=true;importBusy=true;btn.disabled=true;close.disabled=true;
    try{
      if(!staged){
-       initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount||!bookSourcePolicyMatches(saved,b))throw Error('当前藏书在其他页面已更新，请刷新后再试。');status.textContent='正在整理新聊天…';
+       initialMain=localStorage.getItem(KEY);assertBookCurrent(b);status.textContent='正在整理新聊天…';
        const result=await stageBook(file.files[0],{title:b.title,thinking:b.thinking,cleanTags:bookCleanTags(b),showUser:b.showUser},n=>status.textContent='已整理 '+n+' 章…');staged=result.book;
        diff=await compareBookUpdate(b,staged,n=>status.textContent='已核对原有 '+n+' 章…');
        if(!diff.added&&!diff.changed&&!diff.tailChanged){await cleanup();status.textContent='内容完全相同，无需更新。';return}
-       preview.innerHTML=`<div class="vl-update-counts"><div><small>原有章节</small><strong>${b.chapterCount}</strong></div><div><small>新增章节</small><strong>+${diff.added}</strong></div><div><small>更新后</small><strong>${staged.chapterCount}</strong></div></div>`+
-         (diff.changed||diff.tailChanged?`<p class="vl-update-warning">发现 ${diff.changed} 个已有章节内容变化${diff.examples.length?'（第 '+diff.examples.join('、')+' 章'+(diff.changed>diff.examples.length?' 等':'')+'）':''}${diff.tailChanged?'，末尾聊天内容也有变化':''}。确认后对应内容会更新；已摘录的文字仍保留，但原文如果变动，可能只能返回对应章节。</p><label class="vl-check"><input type="checkbox" name="acceptChanges" required> 已核对文件，确认接受已有内容的变化</label>`: '<p class="muted">已有章节一致，仅追加新内容。</p>');
+       preview.innerHTML=`<div class="vl-update-counts"><div><small>原有章节</small><strong>${b.chapterCount}</strong></div><div><small>新增章节</small><strong>+${diff.added}</strong></div><div><small>更新后</small><strong>${staged.chapterCount}</strong></div></div><p class="muted">已有章节保持原样，保留 ${diff.polished} 章润色正文。${diff.tailChanged?'仅追加末尾聊天。':'仅追加新内容。'}旧章节副本可在存储管理中清理。</p>`;
        preview.hidden=false;file.disabled=true;btn.textContent='确认更新';status.textContent='检查完成，尚未修改原藏书。';return;
      }
      if(localStorage.getItem(KEY)!==initialMain||bookBy(b.id)!==b)throw Error('检查期间收藏发生变化，请关闭此窗口后重新检查。');
+     await withBookWrite(async()=>{
+     assertBookCurrent(b);
+     await preserveAppendPrefix(b,staged);
+     if(localStorage.getItem(KEY)!==initialMain||bookBy(b.id)!==b)throw Error('检查期间收藏发生变化，请重新检查。');
      const previous=B(),retired=state.retiredBookData,oldPhysical=bookDataId(b);
-     const replacement={...b,chapterStorageId:staged.id,chapterCount:staged.chapterCount,words:staged.words,tail:staged.tail,updatedAt:Date.now()};
+     const replacement={...b,chapterStorageId:staged.id,chapterCount:staged.chapterCount,words:diff.words,tail:staged.tail,updatedAt:Date.now()};
      state.books=previous.map(book=>book.id===b.id?replacement:book);
      state.retiredBookData=[...(Array.isArray(retired)?retired:[]),{id:oldPhysical,bookId:b.id,count:b.chapterCount}];
      let saved=false;publishingBookUpdate=true;try{saved=persist(null)}finally{publishingBookUpdate=false}
      if(!saved){state.books=previous;if(retired===undefined)delete state.retiredBookData;else state.retiredBookData=retired;throw Error('藏书更新保存失败，原藏书未修改。')}
      // Publish finished data via one metadata write. Old physical records are retained until explicit safe cleanup.
-     staged=null;cache.clear();chapterCache.clear();d.close();go('books');toast('藏书已更新：新增 '+diff.added+' 章'+(diff.changed?'，更新 '+diff.changed+' 章':'')+'。');
+     staged=null;cache.clear();chapterCache.clear();d.close();go('books');toast('藏书已更新：新增 '+diff.added+' 章，已有正文全部保留。');
+     });
    }catch(error){await cleanup();diff=null;preview.hidden=true;preview.replaceChildren();file.disabled=false;btn.textContent='检查更新';status.textContent=error.message;toast(error.message)}
    finally{busy=false;importBusy=false;btn.disabled=false;close.disabled=false}
  };
@@ -287,9 +326,12 @@ async function stageSlimBook(b,mode,tags,progress){
      const next=rows.map(row=>{
        const message=cleanSourceMessage(row.message,mode,tags,stats),before=(row.before||[]).map(m=>cleanSourceMessage(m,mode,tags,stats));
        const data=chapterRow(id,row.number,message,before,mode),custom=row.title!==titleOf(readingText(row.message,b.thinking),row.number);
-       if(custom)data.title=row.title;
-       if(!sameMessages([message,before],[row.message,row.before||[]])){changed++;if(affected.length<8)affected.push(row.number)}
-       words+=data.words;return {...row,...data};
+       if(custom||typeof row.revisedText==='string')data.title=row.title;
+       const result={...row,...data},names=[...new Set([...(mode==='remove'?THINKING_TAGS:[]),...tags])];
+       for(const k of ['revisedText','previousText','draftText'])if(typeof row[k]==='string')result[k]=stripTaggedBlocks(row[k],names,stats);
+       if(result.revisedText===message.mes)delete result.revisedText;
+       if(!sameMessages([message,before,result.revisedText,result.previousText,result.draftText],[row.message,row.before||[],row.revisedText,row.previousText,row.draftText])){changed++;if(affected.length<8)affected.push(row.number)}
+       chapterMetrics(result,mode);words+=result.words;return result;
      });
      await writeChapters(next);progress?.(last);await new Promise(r=>setTimeout(r,0));
    }
@@ -314,15 +356,15 @@ function slimBookDialog(b){
      if(!staged){
        const tags=readSlimTags(f,existing),mode=f.elements.removeThinking?.checked?'remove':b.thinking;
        if(!tags.length&&mode===b.thinking)throw Error('请选择或填写要清理的标签。');
-       initialMain=localStorage.getItem(KEY);const saved=JSON.parse(initialMain||'{}').books?.find(x=>x.id===b.id);
-       if(!saved||bookDataId(saved)!==bookDataId(b)||saved.chapterCount!==b.chapterCount||!bookSourcePolicyMatches(saved,b))throw Error('藏书在其他页面已变化，请刷新后再试。');
+       initialMain=localStorage.getItem(KEY);assertBookCurrent(b);
        status.textContent='正在扫描原始章节…';fields.forEach(x=>x.disabled=true);
-       staged=await stageSlimBook(b,mode,tags,n=>status.textContent='已检查 '+n+' / '+b.chapterCount+' 章…');
+       staged=await withBookWrite(()=>stageSlimBook(b,mode,tags,n=>status.textContent='已检查 '+n+' / '+b.chapterCount+' 章…'));
        const st=staged.stats,examples=st.examples.map(x=>`<pre class="vl-slim-example">${esc(x.text)}${x.truncated?'…':''}</pre>`).join('');
-       preview.innerHTML=`<div class="vl-update-counts"><div><small>受影响章节</small><strong>${staged.changed}</strong></div><div><small>删除区块</small><strong>${st.cleaned}</strong></div><div><small>移除字符</small><strong>${st.removedChars.toLocaleString()}</strong></div></div><p>${esc(slimStatsLabel(st))}</p>${staged.affected.length?`<p class="muted">涉及第 ${staged.affected.join('、')} 章${staged.changed>staged.affected.length?' 等':''}。${staged.tailChanged?'末尾聊天也会清理。':''}</p>`:staged.tailChanged?'<p class="muted">末尾聊天会清理。</p>':''}${examples?`<details><summary>待移除的原文片段（节选）</summary>${examples}</details>`:''}<p class="muted">${staged.dataChanged?'清理前的章节版本暂时保留，确认无误后可在「设置与备份 → 安全清理」中释放旧版章节的空间。':'未匹配到可清理的内容；仅保存所选设置供下次更新。'}</p><label class="vl-check"><input type="checkbox" name="acceptSlim" required> 已检查预览，确认清理原始内容</label>`;
+       preview.innerHTML=`<div class="vl-update-counts"><div><small>受影响章节</small><strong>${staged.changed}</strong></div><div><small>删除区块</small><strong>${st.cleaned}</strong></div><div><small>移除字符</small><strong>${st.removedChars.toLocaleString()}</strong></div></div><p>${esc(slimStatsLabel(st))}</p>${staged.affected.length?`<p class="muted">涉及第 ${staged.affected.join('、')} 章${staged.changed>staged.affected.length?' 等':''}。${staged.tailChanged?'末尾聊天也会清理。':''}</p>`:staged.tailChanged?'<p class="muted">末尾聊天会清理。</p>':''}${examples?`<details><summary>待移除的原文片段（节选）</summary>${examples}</details>`:''}<p class="muted">${staged.dataChanged?'清理前的章节版本暂时保留，确认无误后可在「设置与备份 → 安全清理」中释放旧版章节的空间。':'未匹配到可清理的内容；仅保存所选设置供下次更新。'}</p><label class="vl-check"><input type="checkbox" name="acceptSlim" required> 已检查预览，确认清理原始正文及润色、历史、草稿中匹配的标签</label>`;
        preview.hidden=false;fields.forEach(x=>x.disabled=true);btn.textContent='确认瘦身';status.textContent='预览完成，原书尚未修改。';return;
      }
      if(localStorage.getItem(KEY)!==initialMain||bookBy(b.id)!==b)throw Error('预览期间收藏发生变化，请重新预览。');
+     await withBookWrite(async()=>{assertBookCurrent(b);if(localStorage.getItem(KEY)!==initialMain)throw Error('预览期间收藏发生变化，请重新预览。');
      const previous=B(),retired=state.retiredBookData,oldPhysical=bookDataId(b);
      const replacement={...b,thinking:staged.mode,cleanTags:staged.tags,updatedAt:Date.now()};
      if(staged.dataChanged){replacement.chapterStorageId=staged.id;replacement.words=staged.words;replacement.tail=staged.tail;state.retiredBookData=[...(Array.isArray(retired)?retired:[]),{id:oldPhysical,bookId:b.id,count:b.chapterCount}]}
@@ -330,6 +372,7 @@ function slimBookDialog(b){
      let saved=false;publishingBookUpdate=true;try{saved=persist(null)}finally{publishingBookUpdate=false}
      if(!saved){state.books=previous;if(retired===undefined)delete state.retiredBookData;else state.retiredBookData=retired;throw Error('瘦身保存失败，原藏书未修改。')}
      const message=slimStatsLabel(staged.stats);staged=null;cache.clear();chapterCache.clear();d.close();render();toast('瘦身完成。'+message);
+     });
    }catch(err){await cleanup();preview.hidden=true;preview.replaceChildren();fields.forEach(x=>x.disabled=locked.includes(x));btn.textContent='预览瘦身';status.textContent=err.message;toast(err.message)}
    finally{busy=false;importBusy=false;btn.disabled=false;close.disabled=false}
  };
@@ -416,7 +459,7 @@ function enhanceBookRelations(){
  }
 }
 function bookMenu(b){
- const d=modal('bookMenu','管理藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><div class="vl-book-menu"><button class="pill" data-vl="update-book" data-id="${esc(b.id)}">更新藏书</button><button class="pill" data-vl="edit-book" data-id="${esc(b.id)}">整理藏书</button><button class="pill" data-vl="slim-book" data-id="${esc(b.id)}">正文瘦身</button><button class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button></div>`);return d;
+ const d=modal('bookMenu','管理藏书',`<p class="vl-update-bookname">${esc(b.title)}</p><div class="vl-book-menu"><button class="pill" data-vl="update-book" data-id="${esc(b.id)}">更新藏书</button><button class="pill" data-vl="edit-book" data-id="${esc(b.id)}">整理藏书</button><button class="pill" data-vl="slim-book" data-id="${esc(b.id)}">正文瘦身</button><button class="pill" data-vl="export-book" data-id="${esc(b.id)}">导出 JSONL</button><button class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button></div>`);return d;
 }
 function manageBook(b){
  const d=modal('bookManage','整理藏书',`<form><label>书名<input name="title" required maxlength="160" value="${esc(b.title)}"></label><label>简介<textarea name="summary" rows="3">${esc(b.summary||'')}</textarea></label><label>系列<select name="seriesId"><option value="">未分类</option>${state.series.map(s=>`<option value="${esc(s.id)}" ${b.seriesId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label><fieldset class="vl-role-selection"><legend>关联角色</legend><div class="vl-role-options">${state.characters.map(c=>`<label class="vl-role-option"><input type="checkbox" name="characters" value="${esc(c.id)}" ${(b.characterIds||[]).includes(c.id)?'checked':''}><span>${esc(c.name)}</span></label>`).join('')||'<span class="muted">请先在角色档案中新建角色</span>'}</div></fieldset><label>标签<input name="tags" value="${esc((b.tags||[]).join('，'))}"></label><label>阅读主题<select name="themeId"><option value="">继承系列 / 全局</option>${state.themes.map(t=>`<option value="${esc(t.id)}" ${b.themeId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><label>配乐歌单<select name="playlistId"><option value="">保持当前音乐</option>${state.playlists.map(p=>`<option value="${esc(p.id)}" ${b.playlistId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label><div class="modal-actions"><button type="button" class="pill" data-vl="delete-book" data-id="${esc(b.id)}">删除藏书</button><button class="button primary" type="submit">保存</button></div></form>`);
@@ -447,7 +490,7 @@ const cache=new Map();
 async function prepared(book,row,version,showUser,rules){
   const ruleList=bookRules(book,rules),key=JSON.stringify([book.id,row.number,version,showUser,book.thinking,ruleList]);
   if(cache.has(key)){const value=cache.get(key);cache.delete(key);cache.set(key,value);return value}
-  const msg={...row.message,mes:version>=0&&row.message.swipes?.[version]!==undefined?row.message.swipes[version]:row.message.mes};
+  const current=currentChapterMessage(row),msg={...current,mes:version>=0&&current.swipes?.[version]!==undefined?current.swipes[version]:current.mes};
   const messages=[...(showUser?row.before.filter(m=>!m.is_system):[]),msg];
   let html='',widgets=[],failed=false;const deadline=performance.now()+3500;
   for(let i=0;i<messages.length;i++){
@@ -728,7 +771,7 @@ function openDir(){
   if(/^\d+$/.test(q)){setRows(all.filter(x=>x.number===+q));return}
   const found=[];
   for(const r of all){if(token!==seq||!d.open)return;if((r.title+' '+r.excerpt).toLowerCase().includes(q))found.push(r);
-    else{const c=await chapter(s.book.id,r.number);if(c&&readingText(c.message,s.book.thinking).toLowerCase().includes(q))found.push(r)}}
+    else{const c=await chapter(s.book.id,r.number);if(c&&readingText(currentChapterMessage(c),s.book.thinking).toLowerCase().includes(q))found.push(r)}}
   if(token===seq&&d.open)setRows(found);
  }
  let timer;query.oninput=()=>{clearTimeout(timer);seq++;timer=setTimeout(search,250);d.querySelector('#dirCount').textContent='搜索中…'};
@@ -740,12 +783,133 @@ function prefs(){
  const d=modal('bookPrefs','阅读设置',`<form><label>阅读方式<select name="mode"><option value="curl">仿真翻页</option><option value="slide">平滑翻页</option><option value="scroll">上下滚动</option></select></label><label>字号<input name="font" type="number" min="12" max="36" value="${b.fontSize||state.settings.fontSize||17}"></label><label>行距<input name="line" type="number" min="1.1" max="3" step=".05" value="${b.lineHeight||state.settings.lineHeight||1.95}"></label><label><input type="checkbox" name="showUser" ${b.showUser?'checked':''}> 显示 U 的回复</label><label>阅读主题<select name="themeId"><option value="">继承系列 / 全局</option>${state.themes.map(t=>`<option value="${esc(t.id)}" ${b.themeId===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select></label><div class="modal-actions"><button class="button primary">应用设置</button></div></form>`);
  const f=d.querySelector('form');f.elements.mode.value=b.mode||'curl';f.onsubmit=e=>{e.preventDefault();const old=structuredClone(b);Object.assign(b,{mode:f.elements.mode.value,fontSize:+f.elements.font.value,lineHeight:+f.elements.line.value,showUser:f.elements.showUser.checked,themeId:f.elements.themeId.value});if(!persist(null)){Object.assign(b,old);return}d.close();closeBookTheme();applyBookTheme(b);void loadChapter(s.number,s.ratio,s.version)};
 }
+// All formal edits preserve the imported, already slimmed message. Drafts and
+// previous versions are optional fields on the existing chapter, not extra copies of the book.
+function validateChapterEdition(row){
+ for(const key of ['revisedText','previousText','draftText'])if(row[key]!==undefined&&(typeof row[key]!=='string'||row[key].length>MAX_LINE))throw Error('章节编辑数据无效：'+key);
+ if(row.exportHashes!==undefined&&(!Array.isArray(row.exportHashes)||row.exportHashes.some(h=>typeof h!=='string'||!/^[0-9a-f]{64}$/.test(h))))throw Error('章节导出识别信息无效');
+}
+async function saveChapterRow(b,expected,next){
+ return withBookWrite(async()=>{
+   assertBookCurrent(b);
+   const live=(await physicalRows(bookDataId(b),expected.number,expected.number))[0];
+   if(!live||!sameMessages(live,expected))throw Error('这章已在另一页面修改，请保留编辑文字并重新打开。');
+   validateChapterEdition(next);
+   await writeChapters([next]);
+   try{assertBookCurrent(b)}catch(err){await writeChapters([live]);throw err}
+   const oldWords=b.words,oldRevision=b.bodyRevision;
+   b.words=Math.max(0,Number(b.words||0)+Number(next.words||0)-Number(live.words||0));b.bodyRevision=Number(oldRevision||0)+1;
+   let ok=false;publishingBookUpdate=true;try{ok=persist(null)}finally{publishingBookUpdate=false}
+   if(!ok){b.words=oldWords;if(oldRevision===undefined)delete b.bodyRevision;else b.bodyRevision=oldRevision;await writeChapters([live]);throw Error('正文保存失败，正式正文未改变。')}
+   cache.clear();return next;
+ });
+}
+async function chapterEditor(s){
+ if(!s||!s.row||importBusy||backupBusy)return;
+ const b=s.book;let current;
+ try{assertBookCurrent(b);current=(await physicalRows(bookDataId(b),s.number,s.number))[0];if(!current)throw Error('找不到章节');}
+ catch(err){return msgError(err)}
+ if(session!==s)return;
+ const d=modal('bookChapterEdit','编辑本章正文',`<form class="vl-chapter-edit"><p class="muted">${esc(chapterDisplay(current.number,current.title))} · 编辑当前选中回复；其他 Swipe 与 U 回复保留。</p><label>正文<textarea name="body" rows="14" maxlength="${MAX_LINE}"></textarea></label><div class="toolbar vl-chapter-edit-tools"><button type="button" class="pill" data-edit="draft">恢复草稿</button><button type="button" class="pill" data-edit="undo">撤销</button><button type="button" class="pill" data-edit="redo">重做</button><button type="button" class="pill" data-edit="previous">恢复上一正式版本</button><button type="button" class="pill" data-edit="original">恢复导入正文</button><button type="button" class="pill" data-edit="preview">预览正文</button></div><div class="preview-box story-body vl-chapter-preview" hidden></div><p class="muted">恢复操作只改变编辑框，点击保存才修改正式正文。预览支持 Markdown / HTML；互动正则在正式阅读时渲染。</p><p role="status" id="vlChapterEditStatus"></p><div class="modal-actions"><button class="button primary" type="submit">保存本章</button></div></form>`);
+ const f=d.querySelector('form'),body=f.elements.body,status=d.querySelector('#vlChapterEditStatus'),preview=d.querySelector('.vl-chapter-preview'),submit=f.querySelector('[type=submit]'),close=d.querySelector('.modal-head button');
+ body.value=currentChapterText(current);
+ let snapshots=[body.value],redos=[],timer,pending=Promise.resolve(),saving=false,saved=false,draftError=null;
+ const foundDraft=typeof current.draftText==='string'?current.draftText:null;let dirty=false;
+ if(foundDraft!==null)status.textContent='这章有未保存草稿，可点击恢复草稿。';
+ const record=text=>{if(snapshots.at(-1)!==text){snapshots.push(text);while(snapshots.length>25||snapshots.length>2&&snapshots.reduce((n,v)=>n+v.length,0)>4*1024*1024)snapshots.shift();redos=[]}};
+ const enqueueDraft=text=>{
+   pending=pending.catch(()=>{}).then(async()=>{
+     const next={...current};if(text===currentChapterText(current))delete next.draftText;else next.draftText=text;
+     if(sameMessages(next,current)){draftError=null;return}
+     try{current=await saveChapterRow(b,current,next);draftError=null;if(d.open&&!saving)status.textContent='草稿已自动保存。';}
+     catch(err){draftError=err;if(d.open)status.textContent='草稿未保存：'+err.message;}
+   });return pending;
+ };
+ function schedule(){dirty=true;clearTimeout(timer);timer=setTimeout(()=>enqueueDraft(body.value),650)}
+ function setText(value,remember=true){if(remember)record(value);body.value=value;preview.hidden=true;schedule()}
+ body.oninput=()=>{record(body.value);preview.hidden=true;schedule()};
+ f.querySelector('.vl-chapter-edit-tools').onclick=e=>{
+   const k=e.target.closest('[data-edit]')?.dataset.edit;if(!k||saving)return;
+   if(k==='draft'){const text=current.draftText??foundDraft;if(typeof text!=='string')return toast('没有未保存草稿');setText(text)}
+   if(k==='undo'&&snapshots.length>1){redos.push(snapshots.pop());setText(snapshots.at(-1),false)}
+   if(k==='redo'&&redos.length){const text=redos.pop();snapshots.push(text);setText(text,false)}
+   if(k==='previous'){if(typeof current.previousText!=='string')return toast('没有上一正式版本');setText(current.previousText)}
+   if(k==='original')setText(current.message.mes);
+   if(k==='preview'){if(body.value.length>1500000)return toast('正文较长，请保存后在阅读器中预览。');preview.innerHTML=bodyHTML({body:body.value});preview.hidden=false;}
+ };
+ f.onsubmit=async e=>{
+   e.preventDefault();if(saving)return;saving=true;submit.disabled=close.disabled=true;body.readOnly=true;clearTimeout(timer);
+   try{await pending;if(draftError){assertBookCurrent(b);draftError=null}
+     const next=reviseChapter(current,body.value,b.thinking);if(!sameMessages(next,current))current=await saveChapterRow(b,current,next);
+     saved=true;d.close();await loadChapter(s.number,s.ratio,-1);toast('本章已保存');
+   }catch(err){status.textContent=err.message;toast(err.message)}
+   finally{saving=false;submit.disabled=close.disabled=false;body.readOnly=false}
+ };
+ d.addEventListener('cancel',e=>{if(saving)e.preventDefault()});
+ d.addEventListener('close',()=>{clearTimeout(timer);if(!saved&&dirty)void enqueueDraft(body.value)},{once:true});
+}
+
+function exportChatHeader(b){
+ const h=b.chatHeader&&typeof b.chatHeader==='object'?b.chatHeader:{};
+ const metadata=h.chat_metadata&&typeof h.chat_metadata==='object'&&!Array.isArray(h.chat_metadata)?{...h.chat_metadata}:{};
+ // A regenerated chat must not carry the original file's integrity or branch pointers.
+ for(const key of ['integrity','tainted','main_chat','checkpoint','lastInContextMessageId'])delete metadata[key];
+ return {user_name:String(h.user_name||'unused'),character_name:String(h.character_name||b.characterName||'unused'),...(typeof h.create_date==='string'?{create_date:h.create_date}:{}),chat_metadata:metadata};
+}
+async function buildChatJSONL(b,polished,progress){
+ const chunks=[];let buffer=[],chars=0,total=0;const fingerprints=[];
+ const add=m=>{const line=JSON.stringify(m)+'\n';if(line.length>MAX_LINE+1)throw Error('导出存在超过 8 MB 的单条消息，请缩短该章后重试。');buffer.push(line);chars+=line.length;if(chars>=4*1024*1024||buffer.length>=96)flush()};
+ const flush=()=>{if(!buffer.length)return;const part=new Blob(buffer);total+=part.size;if(total>MAX_IMPORT)throw Error('导出超过 1 GB，无法按当前导入上限往返。');chunks.push(part);buffer=[];chars=0};
+ add(exportChatHeader(b));
+ for(let first=1;first<=b.chapterCount;first+=48){
+   const last=Math.min(b.chapterCount,first+47),rows=await physicalRows(bookDataId(b),first,last);
+   if(rows.length!==last-first+1||rows.some((r,i)=>r.number!==first+i))throw Error('章节记录缺失，未导出不完整聊天。');
+   for(const row of rows){
+     for(const m of row.before||[])add(m);
+     const message=polished?currentChapterMessage(row):row.message;add(message);
+     if(polished&&typeof row.revisedText==='string'){
+       const clean=cleanSourceMessage(message,b.thinking,bookCleanTags(b));
+       const hash=await rowDigest(row,clean);if(!row.exportHashes?.includes(hash))fingerprints.push({number:row.number,hash});
+     }
+   }
+   progress?.(last);
+ }
+ for(const m of b.tail||[])add(m);flush();
+ return {blob:new Blob(chunks,{type:'application/jsonl;charset=utf-8'}),fingerprints};
+}
+async function exportBookDialog(b){
+ if(importBusy||backupBusy)return;
+ const d=modal('bookExport','导出 JSONL',`<form><label>导出版本<select name="version"><option value="polished">润色版 JSONL</option><option value="original">瘦身版原始 JSONL</option></select></label><p class="muted">保留 U、Char、系统回复及已有 Swipe，不包含 Storybook 书签、主题或配乐。请在酒馆对应角色的聊天管理中作为新聊天导入。旧藏书可能缺少原文件的部分元数据。</p><p role="status" id="vlExportStatus"></p><div class="modal-actions"><button class="button primary" type="submit">导出</button></div></form>`);
+ const f=d.querySelector('form'),btn=f.querySelector('button'),status=d.querySelector('#vlExportStatus'),close=d.querySelector('.modal-head button');
+ let busy=false;d.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
+ f.onsubmit=async e=>{
+   e.preventDefault();if(busy||importBusy||backupBusy)return;busy=backupBusy=true;btn.disabled=close.disabled=true;
+   try{await withBookWrite(async()=>{
+     assertBookCurrent(b);const polished=f.elements.version.value==='polished';
+     const result=await buildChatJSONL(b,polished,n=>status.textContent='已整理 '+n+' / '+b.chapterCount+' 章…');
+     assertBookCurrent(b);
+     // Persist compact accepted versions only for exported edited chapters.
+     // No raw copies are retained; later imports can recognize an older export.
+     for(let i=0;i<result.fingerprints.length;i+=48){
+       const updates=[];for(const {number,hash} of result.fingerprints.slice(i,i+48)){
+         const row=(await physicalRows(bookDataId(b),number,number))[0];if(!row)throw Error('导出期间章节变化，请重试');
+         updates.push({...row,exportHashes:[...new Set([...(row.exportHashes||[]),hash])]});
+       }await writeChapters(updates);
+     }
+     download(String(b.title||'藏书').replace(/[\\/:*?"<>|]/g,'_').slice(0,100)+'-'+(polished?'润色版':'瘦身版')+'.jsonl',result.blob);
+   });d.close();toast('JSONL 已导出。')}
+   catch(err){status.textContent=err.message;toast(err.message)}
+   finally{busy=backupBusy=false;btn.disabled=close.disabled=false}
+ };
+}
+
 function moreBook(){
- const s=session;if(!s||s.loading||!s.row)return;const d=modal('bookMore','本章',`<div class="toolbar"><button class="pill" id="vlBookmark">保存书签</button><button class="pill" id="vlRename">修改章名</button><button class="pill" id="vlRaw">查看正文源码</button><button class="pill" id="vlSource">关闭美化阅读</button></div>${s.row?.message.swipes?.length>1?`<label>查看其他回复版本<select id="vlSwipe"><option value="-1">原选中回复</option>${s.row.message.swipes.map((x,i)=>`<option value="${i}">版本 ${i+1}</option>`).join('')}</select></label>`:''}`);
+ const s=session;if(!s||s.loading||!s.row)return;const d=modal('bookMore','本章',`<div class="toolbar"><button class="pill" id="vlBookmark">保存书签</button><button class="pill" id="vlRename">修改章名</button><button class="pill" id="vlRaw">查看正文源码</button><button class="pill" id="vlEditChapter">编辑本章正文</button><button class="pill" id="vlSource">关闭美化阅读</button></div>${s.row?.message.swipes?.length>1?`<label>查看其他回复版本<select id="vlSwipe"><option value="-1">原选中回复</option>${s.row.message.swipes.map((x,i)=>`<option value="${i}">版本 ${i+1}</option>`).join('')}</select></label>`:''}`);
  d.querySelector('#vlBookmark').onclick=()=>{if(addBookmark())d.close()};
- d.querySelector('#vlRename').onclick=async()=>{const t=prompt('章节标题',s.row.title);if(!t?.trim())return;const old=s.row.title;s.row.title=t.trim().slice(0,120);try{await writeChapters([s.row]);d.close();await loadChapter(s.number,s.ratio,s.version)}catch(err){s.row.title=old;msgError(err)}};
- d.querySelector('#vlRaw').onclick=()=>{modal('bookSource','章节源码','<pre class="source-box">'+esc(s.row.message.mes)+'</pre>')};
- d.querySelector('#vlSource').onclick=()=>{d.close();$('#vlBody').innerHTML=bodyHTML({body:readingText(s.row.message,s.book.thinking)});layoutReader(s.ratio)};
+ d.querySelector('#vlRename').onclick=async()=>{const t=prompt('章节标题',s.row.title);if(!t?.trim())return;try{const current=(await physicalRows(bookDataId(s.book),s.number,s.number))[0];if(!current)throw Error('找不到章节');await saveChapterRow(s.book,current,{...current,title:t.trim().slice(0,120)});d.close();await loadChapter(s.number,s.ratio,s.version)}catch(err){msgError(err)}};
+ d.querySelector('#vlRaw').onclick=()=>{modal('bookSource','章节源码','<pre class="source-box">'+esc(currentChapterText(s.row))+'</pre>')};
+ d.querySelector('#vlSource').onclick=()=>{d.close();$('#vlBody').innerHTML=bodyHTML({body:readingText(currentChapterMessage(s.row),s.book.thinking)});layoutReader(s.ratio)};
+ d.querySelector('#vlEditChapter').onclick=()=>{d.close();void chapterEditor(s)};
  const swipe=d.querySelector('#vlSwipe');if(swipe){swipe.value=String(s.version);swipe.onchange=()=>{d.close();void loadChapter(s.number,0,+swipe.value)}}
 }
 // Page curl: foreground clipping + curved fold lighting, with a faded mirrored back face.
@@ -915,7 +1079,7 @@ async function exportFull(options={}){
  for(const t of packed.tracks||[]){if(t.kind!=='file')continue;const record=await getAudioRecord(t.id);if(!record?.blob){manifest.media.push({id:t.id,missing:true});continue}
    const path='audio/'+t.id+'.bin';manifest.media.push({id:t.id,path,name:record.name,type:record.type,size:record.blob.size});entries.push([path,record.blob])}
  for(const b of packed.books||[]){
-   const path='books/'+b.id+'.jsonl',chunks=[];let texts=[],chars=0;for(let i=1;i<=b.chapterCount;i++){const row=await chapter(b.id,i);if(!row)throw Error('藏书章节缺失：'+b.title+' 第 '+i+' 章，未生成不完整备份');const line=JSON.stringify({...row,bookId:b.id})+'\n';texts.push(line);chars+=line.length;if(texts.length>=24||chars>=4*1024*1024){chunks.push(new Blob(texts));texts=[];chars=0}}if(texts.length)chunks.push(new Blob(texts));
+   const path='books/'+b.id+'.jsonl',chunks=[];let texts=[],chars=0;for(let i=1;i<=b.chapterCount;i++){const row=await chapter(b.id,i);if(!row)throw Error('藏书章节缺失：'+b.title+' 第 '+i+' 章，未生成不完整备份');const copy={...row,bookId:b.id};if(options.history===false)delete copy.previousText;if(options.drafts===false)delete copy.draftText;const line=JSON.stringify(copy)+'\n';texts.push(line);chars+=line.length;if(texts.length>=24||chars>=4*1024*1024){chunks.push(new Blob(texts));texts=[];chars=0}}if(texts.length)chunks.push(new Blob(texts));
    entries.push([path,new Blob(chunks,{type:'application/jsonl'})]);manifest.books.push({id:b.id,path,count:b.chapterCount});
  }
  entries.push(['manifest.json',JSON.stringify(manifest)]);
@@ -967,8 +1131,8 @@ async function restoreArchive(a,mode,cats){
      const alreadyStored=bookBy(item.id)||await chapter(item.id,1);
      const newId=alreadyStored?uid('book'):item.id;ids.set(item.id,newId);book.id=newId;book.originId=originId;stagedBooks.push(newId);
      const file=await zip.get(item.path);let count=0,batch=[],batchChars=0;
-     for await(const [,line] of lines(file)){if(!line.trim())continue;const row=JSON.parse(line);if(row.bookId!==item.id||row.number!==++count||!row.message||typeof row.message.mes!=='string'||typeof row.title!=='string'||!Array.isArray(row.before))throw Error('藏书章节数据损坏');
-       row.bookId=newId;batch.push(row);batchChars+=line.length;if(batch.length>=48||batchChars>=4*1024*1024){await writeChapters(batch);batch=[];batchChars=0}}
+     for await(const [,line] of lines(file,64*1024*1024)){if(!line.trim())continue;const row=JSON.parse(line);if(row.bookId!==item.id||row.number!==++count||!row.message||typeof row.message.mes!=='string'||typeof row.title!=='string'||!Array.isArray(row.before))throw Error('藏书章节数据损坏');
+       validateChapterEdition(row);row.bookId=newId;batch.push(row);batchChars+=line.length;if(batch.length>=48||batchChars>=4*1024*1024){await writeChapters(batch);batch=[];batchChars=0}}
      if(batch.length)await writeChapters(batch);if(count!==item.count)throw Error('藏书章节数不符');
    }
    if(cats.music)for(const m of manifest.media){
@@ -1035,7 +1199,35 @@ async function restoreArchive(a,mode,cats){
  audio.pause();localTrackUrls.forEach(url=>URL.revokeObjectURL(url));localTrackUrls.clear();
  state=newState;cache.clear();chapterCache.clear();applyActiveTheme(getActiveTheme());await initializePersistentAudio();
 }
+async function chapterWaste(){
+ const result={history:0,historyBytes:0,drafts:0,draftBytes:0};
+ for(const b of B())for(let first=1;first<=b.chapterCount;first+=48){
+   for(const row of await physicalRows(bookDataId(b),first,Math.min(first+47,b.chapterCount))){
+     if(typeof row.previousText==='string'){result.history++;result.historyBytes+=bytes(row.previousText)}
+     if(typeof row.draftText==='string'){result.drafts++;result.draftBytes+=bytes(row.draftText)}
+   }
+ }return result;
+}
+async function clearChapterWaste(history,drafts){
+ if(!history&&!drafts)return;
+ await withBookWrite(async()=>{
+   for(const b of B())assertBookCurrent(b);
+   for(const b of B()){
+     let removed=false;
+     for(let first=1;first<=b.chapterCount;first+=48){
+       const rows=await physicalRows(bookDataId(b),first,Math.min(first+47,b.chapterCount)),updates=[];
+       for(const row of rows){const next={...row};
+         if(history)delete next.previousText;if(drafts)delete next.draftText;
+         if(!sameMessages(row,next))updates.push(next)
+       }if(updates.length){await writeChapters(updates);removed=true}
+     }
+     if(removed){b.bodyRevision=Number(b.bodyRevision||0)+1;publishingBookUpdate=true;try{if(!persist(null))throw Error('部分废弃版本已清理，索引保存失败，请刷新核对。')}finally{publishingBookUpdate=false}}
+   }
+   cache.clear();
+ });
+}
 async function storageDialog(){
+ const editionWaste=await chapterWaste();
  const initialMain=localStorage.getItem(KEY),initialExtras=localExtras();
  const activeData=new Set(B().map(bookDataId)),retiredData=(Array.isArray(state.retiredBookData)?state.retiredBookData:[]).filter(x=>safeId(x?.id)&&!activeData.has(x.id));
  const histories=state.stories.filter(s=>s.history?.length),draftKeys=Object.keys(localExtras()).filter(k=>k.startsWith(DRAFT));
@@ -1052,8 +1244,8 @@ async function storageDialog(){
  const storyBytes=state.stories.reduce((n,s)=>n+bytes(s.body||'')+bytes(s.raw||''),0),imageBytes=Object.values(packed.coverAssets||{}).reduce((n,v)=>n+bytes(v),0)+[...(state.characters||[]),...(state.series||[])].reduce((n,v)=>n+bytes(v.avatar||''),0);
  const types='番外正文及原文 '+human(storyBytes)+' · 历史 '+human(historySize)+' · 本地图片编码 '+human(imageBytes)+' · 藏书 '+B().reduce((n,b)=>n+b.chapterCount,0)+' 章 · 音乐 '+state.tracks.filter(t=>t.kind==='file').length+' 个本地文件。逻辑大小不等于数据库实际占用。';
  let oldPayloads=[];try{oldPayloads=await VioletCollection.garbage()}catch{}const garbageSize=oldPayloads.reduce((sum,row)=>sum+row.bytes,0);
- const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>${esc(breakdown)}</p><p>${esc(types)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="cache" ${(cache.size+chapterCache.size)?'':'disabled'}> 本次阅读临时缓存 · ${cache.size+chapterCache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><label><input type="checkbox" name="retiredBooks" ${retiredData.length?'':'disabled'}> 藏书续更后的旧章节数据 · ${retiredData.reduce((n,x)=>n+(x.count||0),0)} 章</label><label><input type="checkbox" name="payloads" ${oldPayloads.length?'':'disabled'}> 已替换的旧存储副本（超过 24 小时） · ${oldPayloads.length} 项 · ${human(garbageSize)}</label><p class="muted">清理旧章节前请关闭其他收藏馆标签页。草稿与历史删除后不可恢复，不会清除在用藏书或正式收藏。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
- const f=d.querySelector('form');f.onchange=()=>d.querySelector('#vlCleanEstimate').textContent='预计清理 '+human((f.elements.history.checked?historySize:0)+(f.elements.drafts.checked?draftSize:0)+(f.elements.covers.checked?orphanSize:0)+(f.elements.payloads.checked?garbageSize:0))+'（不含内存缓存及旧章节数据）';
+ const d=modal('storageManage','存储管理',`<p>${esc(estimate)}</p><p>${esc(breakdown)}</p><p>${esc(types)}</p><p>正式收藏、角色、音乐、摘星、互动记录及在用封面不会被安全清理。</p><form><label><input type="checkbox" name="history" ${histories.length?'':'disabled'}> 历史版本 · ${histories.reduce((n,s)=>n+s.history.length,0)} 条 · ${human(historySize)}</label><label><input type="checkbox" name="drafts" ${draftKeys.length?'':'disabled'}> 未保存草稿 · ${draftKeys.length} 条 · ${human(draftSize)}</label><label><input type="checkbox" name="chapterHistory" ${editionWaste.history?'':'disabled'}> 长篇正文历史版本 · ${editionWaste.history} 条 · ${human(editionWaste.historyBytes)}</label><label><input type="checkbox" name="chapterDrafts" ${editionWaste.drafts?'':'disabled'}> 长篇未保存草稿 · ${editionWaste.drafts} 条 · ${human(editionWaste.draftBytes)}</label><label><input type="checkbox" name="cache" ${(cache.size+chapterCache.size)?'':'disabled'}> 本次阅读临时缓存 · ${cache.size+chapterCache.size} 项</label><label><input type="checkbox" name="covers" ${orphans.length?'':'disabled'}> 未引用共享封面 · ${orphans.length} 张 · ${human(orphanSize)}</label><label><input type="checkbox" name="retiredBooks" ${retiredData.length?'':'disabled'}> 藏书续更后的旧章节数据 · ${retiredData.reduce((n,x)=>n+(x.count||0),0)} 章</label><label><input type="checkbox" name="payloads" ${oldPayloads.length?'':'disabled'}> 已替换的旧存储副本（超过 24 小时） · ${oldPayloads.length} 项 · ${human(garbageSize)}</label><p class="muted">清理旧章节和编辑版本前请关闭其他收藏馆标签页。草稿与历史删除后不可恢复，不会清除在用藏书或正式收藏。</p><p id="vlCleanEstimate">预计清理 0 B</p><div class="modal-actions"><button class="button primary">清理所选</button></div></form>`);
+ const f=d.querySelector('form');f.onchange=()=>d.querySelector('#vlCleanEstimate').textContent='预计清理 '+human((f.elements.history.checked?historySize:0)+(f.elements.drafts.checked?draftSize:0)+(f.elements.chapterHistory.checked?editionWaste.historyBytes:0)+(f.elements.chapterDrafts.checked?editionWaste.draftBytes:0)+(f.elements.covers.checked?orphanSize:0)+(f.elements.payloads.checked?garbageSize:0))+'（不含内存缓存及旧章节数据）';
  f.onsubmit=async e=>{e.preventDefault();if(localStorage.getItem(KEY)!==initialMain||JSON.stringify(localExtras())!==JSON.stringify(initialExtras)){d.close();toast('收藏数据已变化，请重新打开清理预览。');return}if(![...f.querySelectorAll('input')].some(x=>x.checked))return toast('请选择要清理的项目');
    if(!confirm('确认删除所选历史、草稿或缓存等数据？清理旧藏书章节前请关闭其他收藏馆标签页，正式收藏不会受影响。'))return;
    const oldStories=state.stories,oldAssets=state.coverAssets,oldDrafts=Object.fromEntries(draftKeys.map(k=>[k,localStorage.getItem(k)]));
@@ -1062,6 +1254,7 @@ async function storageDialog(){
      if(f.elements.drafts.checked)draftKeys.forEach(k=>localStorage.removeItem(k));
      if(!await persistLarge(null))throw Error(lastStorageError||'无法保存清理结果');
      if(f.elements.payloads.checked)try{await VioletCollection.cleanGarbage(oldPayloads.map(x=>x.id))}catch(error){console.warn(error);toast('部分旧副本暂未清理，请稍后重试。')}
+     await clearChapterWaste(f.elements.chapterHistory.checked,f.elements.chapterDrafts.checked);
      if(f.elements.cache.checked){cache.clear();chapterCache.clear()}
      if(f.elements.retiredBooks.checked){const btn=f.querySelector('button[type=submit],button');btn.disabled=true;d.querySelector('.modal-head button').disabled=true;const removed=new Set();for(const entry of retiredData){if(B().some(b=>bookDataId(b)===entry.id))continue;try{await eraseBook(entry.id);removed.add(entry.id)}catch(err){console.warn(err)}}state.retiredBookData=(state.retiredBookData||[]).filter(x=>!removed.has(x.id));persist(null);}
      d.close();render();toast('已清理选择的数据');void storageDialog();
@@ -1123,6 +1316,7 @@ document.addEventListener('click',e=>{
   else if(k==='edit-book'&&b){$('#bookMenu')?.close();manageBook(b)}
   else if(k==='update-book'&&b){$('#bookMenu')?.close();updateBookDialog(b)}
   else if(k==='slim-book'&&b){$('#bookMenu')?.close();slimBookDialog(b)}
+  else if(k==='export-book'&&b){$('#bookMenu')?.close();exportBookDialog(b)}
  else if(k==='delete-book'&&b)void deleteBook(b);
  else if(k==='tools')$('#vlTools').hidden=!$('#vlTools').hidden;
  else if(k==='close-reader')dialog.close();

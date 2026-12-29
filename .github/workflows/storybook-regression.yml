@@ -4,6 +4,7 @@ on:
     branches:
       - 'storybook-library-upgrade'
       - 'storybook-capacity-upgrade'
+      - 'storybook-chapter-edit-upgrade'
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,8 +18,10 @@ jobs:
         with:
           node-version: '22'
       - run: node --check collection-storage.js && node --check access.js && node --check app.js && node --check library-upgrade.js && node --check book-worker.js && node --check backup-zip.js && node tests/core.test.cjs
+      - run: node tests/chapter-edit.test.cjs
       - run: npm install --no-save playwright
       - run: npx playwright install --with-deps chromium
+      - run: node tests/chapter-edit-browser.test.cjs
       - run: node tests/access.test.cjs
       - run: node tests/capacity.test.cjs
       - run: node --check music-polish.js && node tests/music-polish.test.cjs

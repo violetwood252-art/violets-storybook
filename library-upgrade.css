@@ -139,3 +139,11 @@
   overflow:auto!important;break-inside:avoid!important;overscroll-behavior:contain;touch-action:pan-y
 }
 #vlViewport.vl-paged #vlBody table.vl-scroll-block,#vlCurl .vl-curl-copy table.vl-scroll-block{display:block}
+
+/* Chapter editing: responsive controls; preserve theme-managed colors. */
+.vl-chapter-edit textarea[name="body"]{width:100%;min-height:180px;max-height:50dvh;box-sizing:border-box;resize:vertical;line-height:1.6}
+.vl-chapter-edit-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.vl-chapter-edit-tools button{min-height:36px}
+.vl-chapter-preview{max-height:42dvh;overflow:auto;overflow-wrap:anywhere}
+.vl-chapter-preview[hidden]{display:none!important}
+@media(max-width:600px){.vl-chapter-edit textarea[name="body"]{min-height:180px;max-height:42dvh}.vl-chapter-edit-tools button{min-height:42px}}
