@@ -24,14 +24,16 @@
     const eof=dataView(22);put(eof,0,0x06054b50);word(eof,8,entries.length);word(eof,10,entries.length);put(eof,12,centralSize);put(eof,16,offset);
     return new Blob([...parts,...central,eof.buffer],{type:'application/zip'});
   }
-  async function read(blob){
-    if(blob.size>LIMIT||blob.size<22)throw Error('ZIP 体积无效或超过 2 GB');
+  async function read(blob,options={}){
+    const maxBytes=Math.min(LIMIT,options.maxBytes??LIMIT),maxFiles=Math.min(MAX_FILES,options.maxFiles??MAX_FILES),maxEntry=Math.min(maxBytes,options.maxEntry??maxBytes);
+    if(!Number.isSafeInteger(maxBytes)||maxBytes<22||!Number.isSafeInteger(maxFiles)||maxFiles<1||!Number.isSafeInteger(maxEntry)||maxEntry<1)throw Error("ZIP 限制无效");
+    if(blob.size>maxBytes||blob.size<22)throw Error(maxBytes===LIMIT?'ZIP 体积无效或超过 2 GB':'ZIP 体积无效或超过允许上限');
     const tail=new Uint8Array(await blob.slice(Math.max(0,blob.size-65557)).arrayBuffer());
     const t=new DataView(tail.buffer);let e=tail.length-22;
     while(e>=0&&(t.getUint32(e,true)!==0x06054b50||e+22+t.getUint16(e+20,true)!==tail.length))e--;
     if(e<0||t.getUint16(e+4,true)||t.getUint16(e+6,true))throw Error('不支持分卷、ZIP64 或损坏 ZIP');
     const count=t.getUint16(e+10,true),length=t.getUint32(e+12,true),start=t.getUint32(e+16,true);
-    if(count>MAX_FILES||start+length>blob.size||length>20*1024*1024)throw Error('ZIP 目录无效');
+    if(count>maxFiles||start+length>blob.size||length>20*1024*1024)throw Error('ZIP 目录无效');
     const b=new Uint8Array(await blob.slice(start,start+length).arrayBuffer()),d=new DataView(b.buffer),entries=new Map();
     let p=0,total=0;
     for(let i=0;i<count;i++){
@@ -39,7 +41,7 @@
       const flags=d.getUint16(p+8,true),method=d.getUint16(p+10,true),checksum=d.getUint32(p+16,true),compressed=d.getUint32(p+20,true),size=d.getUint32(p+24,true),nl=d.getUint16(p+28,true),xl=d.getUint16(p+30,true),cl=d.getUint16(p+32,true),offset=d.getUint32(p+42,true);
       if(p+46+nl+xl+cl>b.length||flags&1||![0,8].includes(method)||offset+30>start)throw Error('ZIP 条目不受支持');
       const name=dec.decode(b.slice(p+46,p+46+nl));p+=46+nl+xl+cl;
-      if(!safeName(name)||entries.has(name)|| (total+=size)>LIMIT)throw Error('ZIP 路径或解压体积不安全');
+      if(!safeName(name)||entries.has(name)||size>maxEntry|| (total+=size)>maxBytes)throw Error('ZIP 路径或解压体积不安全');
       entries.set(name,{method,checksum,compressed,size,offset});
     }
     async function get(name){

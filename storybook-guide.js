@@ -3,7 +3,7 @@
 'use strict';
 const title='Violet’s Storybook 使用指南';
 const summary='聪明又厉害的小 C 编写的收藏馆入门指南：从收藏、阅读到润色、续更、导出与备份。';
-const contentVersion=2;
+const contentVersion=3;
 const legacyHashes=["5255e34c84b48da27914b52ba735130b130f7f647361aded23bd9abc1f435927","a341ede8ce0d36655712e76fe6bd4a25992ddab54114ed56f1456a45d34e146a","8b2a857d89f227c849352bfc5005e97e2ab51619741e9957e69199aac6a46414","26336e22a58b872e74eb4bcf53aee6eec0dcd99b28b8078b334665f054995a4d","a8fca55f0315476691d8f835b43bc03862729a4458ba055b018ade21de5236e5","5c811d566d702bfee4ac86d8642998ba4346288cd9e19aa3cd9e857f9ccc36f1","ee7391b420d1431e3afd226709812be1f7e9292955b3c08d080baa293ce2e7ae","5973036dc9eabec367e872ff251e27c5388bd81c32fe04000bac22e27b140b3e","850b202ca2ec30626271dc97e3d665155fd7db340ec9048d451dae4ca74f882a"];
 const chapters=[
 `# 欢迎来到收藏馆
@@ -178,6 +178,14 @@ Violet’s Storybook 专为乙女向创作与阅读打造，**仅允许收藏女
 
 阅读主题优先级：单篇或单本指定主题 → 系列主题 → 全局阅读主题。APP 全局主题与阅读主题按各自设置管理。
 
+## 一次分享好多款美化
+
+点「批量导出美化 ZIP」，勾选想分享的已保存主题。正则默认不勾选，想一起分享时才勾选；也能只导出正则。
+
+收到合集？点「导入美化 ZIP」→ 选文件 → 核对主题、正则清单 → 勾选想要的项目。遇到同名美化，可以跳过、保留两份或覆盖；当前应用主题不会被覆盖。导入的正则默认停用，按需重新选择作用范围、预览并启用。
+
+**美化 ZIP 不是完整收藏备份。** 它不包含私人故事、音频、阅读记录和作品关联；分享前仍要检查 CSS、正则源码里的文字或链接是否适合公开。单个美化包上限 64 MB，不要把整馆备份拿到这里导入。
+
 ## 为正文增加美化正则
 
 向下找到「番外美化正则」，可以导入、导出正则 JSON、新建规则、预览效果，或编辑、停用、删除已有规则。
@@ -212,7 +220,7 @@ Violet’s Storybook 专为乙女向创作与阅读打造，**仅允许收藏女
 
 祝你收藏愉快。♡`
 ];
-async function isLegacyChapter(number,text){return typeof text==='string'&&!!legacyHashes[number-1]&&await fingerprint(text)===legacyHashes[number-1]}
+async function isLegacyChapter(number,text){if(typeof text!=='string'||!legacyHashes[number-1])return false;const hash=await fingerprint(text);return hash===legacyHashes[number-1]||(number===8&&hash==='35e0dbe11e905fe1e563b14aeff37083565b584ccb2189506e2ea730f526f2b3')}
 function makeFile(){
  const records=[{user_name:'Reader',character_name:'Storybook Guide'},...chapters.map(mes=>({name:'Storybook Guide',is_user:false,is_system:false,mes}))];
  return new File([records.map(x=>JSON.stringify(x)).join('\n')+'\n'],'storybook-guide.jsonl',{type:'application/jsonl'});

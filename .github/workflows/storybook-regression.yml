@@ -6,6 +6,7 @@ on:
       - 'storybook-capacity-upgrade'
       - 'storybook-chapter-edit-upgrade'
       - 'storybook-guide-content-upgrade'
+      - 'storybook-beauty-pack-upgrade'
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,4 +29,7 @@ jobs:
       - run: node --check music-polish.js && node tests/music-polish.test.cjs
       - run: node --check storybook-guide.js && node tests/guide.test.cjs
       - run: node tests/landscape.test.cjs
+      - run: node --check beauty-pack.js && node tests/beauty-pack.test.cjs
+      - run: node tests/beauty-pack-browser.test.cjs
+      - run: node tests/player-layout.test.cjs
       - run: node tests/browser.test.cjs
