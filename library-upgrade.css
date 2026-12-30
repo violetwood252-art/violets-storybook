@@ -147,3 +147,12 @@
 .vl-chapter-preview{max-height:42dvh;overflow:auto;overflow-wrap:anywhere}
 .vl-chapter-preview[hidden]{display:none!important}
 @media(max-width:600px){.vl-chapter-edit textarea[name="body"]{min-height:180px;max-height:42dvh}.vl-chapter-edit-tools button{min-height:42px}}
+
+/* The beauty-pack chooser does not alter any other modal or imported theme. */
+#vlBeautyPack .vl-pack-group{min-width:0;border:1px solid var(--line,currentColor);border-radius:10px;margin:12px 0;padding:8px 12px}
+#vlBeautyPack .vl-pack-group legend{padding:0 5px;font-weight:600}
+#vlBeautyPack .vl-pack-list{max-height:min(28vh,260px);overflow:auto;overscroll-behavior:contain}
+#vlBeautyPack label.vl-pack-choice{display:flex;align-items:center;gap:10px;min-height:36px;margin:2px 0;color:inherit;cursor:pointer}
+#vlBeautyPack label.vl-pack-choice input{flex:0 0 auto;width:18px;height:18px;margin:0;accent-color:var(--ink)}
+#vlBeautyPack label.vl-pack-choice span{min-width:0;overflow-wrap:anywhere}
+#vlBeautyPack .modal-actions{flex-wrap:wrap}
